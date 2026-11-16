@@ -17,6 +17,7 @@ const { setupEmptyVoiceCleanup } = require('./emptyVoiceCleanup');
 const { setupAnniversaries } = require('./anniversaries');
 const { setupClanLevelMonitor } = require('./clanLevelMonitor');
 const { setupPubgChickenDinners } = require('./pubgChickenDinners');
+const { setupPubgMonthlyStats } = require('./pubgMonthlyStats');
 const { setupBoostThanks } = require('./boostThanks');
 const { setupPresence } = require('./presence');
 const { setupTipply } = require('./tipply');
@@ -26,7 +27,10 @@ const { setupDiscordStats } = require('./discordStats');
 const { setupPersistentRoles } = require('./persistentRoles');
 const { config } = require('../config');
 
+const { setupModeration } = require('../moderation');
+
 const features = [
+  setupModeration,
   setupPubgRanks,
   setupPubgTop,
   setupStreams,
@@ -38,6 +42,7 @@ const features = [
   setupEmptyVoiceCleanup,
   setupClanLevelMonitor,
   setupPubgChickenDinners,
+  setupPubgMonthlyStats,
   setupBoostThanks,
   setupPresence,
   setupTipply,

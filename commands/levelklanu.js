@@ -1,13 +1,18 @@
 // Reczna komenda do odswiezenia poziomu klanu na stronie WordPress.
-const { SlashCommandBuilder } = require('discord.js');
+const { PermissionFlagsBits, SlashCommandBuilder } = require('discord.js');
 const updateWordpressKlanLvl = require('../utils/updateWordpressKlanLvl');
 
 module.exports = {
   data: new SlashCommandBuilder()
     .setName('levelklanu')
-    .setDescription('Recznie aktualizuje poziom klanu Legion na stronie'),
+    .setDescription('Recznie aktualizuje poziom klanu Legion na stronie')
+    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
 
   async execute(interaction) {
+    if (!interaction.memberPermissions?.has(PermissionFlagsBits.Administrator)) {
+      return interaction.reply({ content: 'Ta komenda jest dostepna tylko dla administratorow.', ephemeral: true });
+    }
+
     console.log('[levelklanu] START');
 
     await interaction.deferReply({ ephemeral: true });

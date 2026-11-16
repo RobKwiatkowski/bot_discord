@@ -63,6 +63,7 @@ const config = {
     clanList: path.join(dataDir, 'klan.json'),
     clanMembers: path.join(dataDir, 'listaklanu.json'),
     statsCache: path.join(dataDir, 'stats_cache.json'),
+    topMatchCache: path.join(dataDir, 'top_match_cache.json'),
     season: path.join(dataDir, 'season.json'),
     streamers: path.join(dataDir, 'streamers.json'),
     temporaryVoiceConfig: path.join(dataDir, 'temporary_voice_config.json'),
@@ -75,6 +76,7 @@ const config = {
     anniversaries: path.join(dataDir, 'rocznice.json'),
     clanStats: path.join(dataDir, 'clan_stats.json'),
     chickenDinners: path.join(dataDir, 'chicken_dinners.json'),
+    monthlyPubgStats: path.join(dataDir, 'pubg_monthly_stats.json'),
     tempRoles: path.join(dataDir, 'tempRoles.json'),
     administration: path.join(dataDir, 'administracja.json'),
     top25Background: rootPath('top25.png'),
@@ -86,7 +88,8 @@ const config = {
     region: env('PUBG_REGION', 'steam'),
     clanId: env('PUBG_CLAN_ID', 'clan.5c19a5d4e192425598641f055785cfb5'),
     clanTag: env('PUBG_CLAN_TAG', 'LGN'),
-    rankedRequestDelayMs: envNumber('PUBG_REQUEST_DELAY_MS', 15000),
+    // Wspolna kolejka dla wszystkich funkcji korzystajacych z PUBG API.
+    requestsPerMinute: envNumber('PUBG_REQUESTS_PER_MINUTE', 10),
     statsCacheTtlMs: envNumber('PUBG_STATS_CACHE_TTL_MS', 60 * 60 * 1000),
     clanLevelCheckMs: envNumber('PUBG_CLAN_LEVEL_CHECK_MS', 60 * 1000),
     chickenChannelId: env('PUBG_CHICKEN_CHANNEL_ID', '1518343160382754816'),
@@ -95,7 +98,18 @@ const config = {
     chickenRequestDelayMs: envNumber('PUBG_CHICKEN_REQUEST_DELAY_MS', 7000),
     chickenMaxRequestsPerRun: envNumber('PUBG_CHICKEN_MAX_REQUESTS_PER_RUN', 8),
     chickenMatchLookback: envNumber('PUBG_CHICKEN_MATCH_LOOKBACK', 5),
-    chickenAnnounceOnFirstRun: envBool('PUBG_CHICKEN_ANNOUNCE_ON_FIRST_RUN', false)
+    chickenAnnounceOnFirstRun: envBool('PUBG_CHICKEN_ANNOUNCE_ON_FIRST_RUN', false),
+    // Osobny klucz i limiter dla archiwum statystyk miesiecznych. Nie dzieli
+    // kolejki zapytan z komendami rankingowymi ani monitorem kurczakow.
+    monthlyStatsApiKey: env('PUBG_MONTHLY_STATS_API_KEY'),
+    monthlyStatsCheckMs: envNumber('PUBG_MONTHLY_STATS_CHECK_MS', 15 * 60 * 1000),
+    monthlyStatsLookback: envNumber('PUBG_MONTHLY_STATS_MATCH_LOOKBACK', 100),
+    monthlyStatsRequestsPerMinute: envNumber('PUBG_MONTHLY_STATS_REQUESTS_PER_MINUTE', 10),
+    monthlyStatsMaxMatchesPerRun: envNumber('PUBG_MONTHLY_STATS_MAX_MATCHES_PER_RUN', 100),
+    monthlyStatsTelemetryEnabled: envBool('PUBG_MONTHLY_STATS_TELEMETRY_ENABLED', true),
+    monthlyStatsMinPerformanceMatches: envNumber('PUBG_MONTHLY_STATS_MIN_PERFORMANCE_MATCHES', 20),
+    monthlyStatsChannelId: env('PUBG_MONTHLY_STATS_CHANNEL_ID', '1506381956525457549'),
+    monthlyStatsStatusChannelId: env('PUBG_MONTHLY_STATS_STATUS_CHANNEL_ID', '1553511663129595964')
   },
   voice: {
     standardCategoryId: env('VOICE_STANDARD_CATEGORY_ID', '1506389483812032704'),
@@ -161,10 +175,9 @@ const config = {
     channelId: env('GAME_DEALS_CHANNEL_ID'),
     cron: env('GAME_DEALS_CRON', '0 10 * * *'),
     timezone: env('GAME_DEALS_TIMEZONE', 'Europe/Warsaw'),
-    runOnStart: envBool('GAME_DEALS_RUN_ON_START', true),
-    minDiscount: envNumber('GAME_DEALS_MIN_DISCOUNT', 80),
+    minDiscount: envNumber('GAME_DEALS_MIN_DISCOUNT', 50),
     maxPrice: envNumber('GAME_DEALS_MAX_PRICE', 60),
-    maxPostsPerRun: envNumber('GAME_DEALS_MAX_POSTS_PER_RUN', 10),
+    maxPostsPerRun: envNumber('GAME_DEALS_MAX_POSTS_PER_RUN', 6),
     maxSeenOffers: envNumber('GAME_DEALS_MAX_SEEN_OFFERS', 2000),
     locale: env('GAME_DEALS_LOCALE', 'pl-PL'),
     country: env('GAME_DEALS_COUNTRY', 'PL')

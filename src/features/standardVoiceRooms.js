@@ -38,6 +38,8 @@ function getNextAvailableNumber(guild, baseName) {
 }
 
 function getLimit(baseName) {
+  if (baseName === 'Ranked DUO') return 2;
+  if (baseName === 'Ranked SQUAD') return 4;
   if (baseName.includes('DUO')) return 3;
   if (baseName.includes('SQUAD')) return 5;
   return 0;

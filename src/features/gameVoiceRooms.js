@@ -18,7 +18,7 @@ const DEFAULT_CONFIG = {
   temporaryCategoryId: config.voice.otherGamesCategoryId,
   instructionChannelId: '',
   instructionChannelName: 'Info-jak-tworzyc-kanaly',
-  flowTimeoutSeconds: 15,
+  flowTimeoutSeconds: 45,
   emptyChannelDeleteDelaySeconds: 5,
   createCooldownSeconds: 45,
   failedAttemptWindowSeconds: 300,
@@ -28,7 +28,7 @@ const DEFAULT_CONFIG = {
   allowedGameNameMaxLength: 24,
   maxGameNameWords: 3,
   fallbackGameName: 'Inna gra',
-  popularGames: ['SnowRunner', 'Minecraft', 'Farming Simulator 25','Quake 3 Arena' ],
+  popularGames: ['SnowRunner', 'Minecraft', 'Farming Simulator 25','Arc Riders' ],
   blockedTermsFile: 'wulgaryzmy.txt',
   lowQualityNames: ['aaa', 'test', 'elo', 'pokoj', 'kanal', 'nic'],
   blockedTerms: []

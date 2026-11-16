@@ -69,22 +69,38 @@ module.exports = {
         message += "\n";
       });
 
-      // 📤 Kanał docelowy
-      const TARGET_CHANNEL_ID = "1378268584542736414"; //info poprawny kanal
-	//  const TARGET_CHANNEL_ID = "1397269748286488586"; //testowy
-	  
-
-      const targetChannel = await interaction.guild.channels
-        .fetch(TARGET_CHANNEL_ID)
-        .catch(() => null);
-
-      if (!targetChannel || !targetChannel.isTextBased()) {
-        return interaction.editReply(
-          "❌ Nie znaleziono kanału docelowego lub bot nie ma do niego dostępu."
-        );
+      // Bez ustawienia ENV publikujemy w miejscu wywolania komendy.
+      const targetChannelId = process.env.LOSUJ_CHANNEL_ID?.trim() || interaction.channelId;
+      // Discord ogranicza pojedyncza wiadomosc do 2000 znakow.
+      const chunks = message.match(/[\s\S]{1,1900}/g) || [];
+      let sentCount = 0;
+      try {
+        const targetChannel = await interaction.guild.channels.fetch(targetChannelId);
+        if (!targetChannel || !targetChannel.isTextBased() || typeof targetChannel.send !== "function") {
+          const error = new Error("Nie znaleziono kanału do publikacji wyników.");
+          error.code = 10003;
+          throw error;
+        }
+        for (const content of chunks) {
+          await targetChannel.send({ content, allowedMentions: { parse: [] } });
+          sentCount++;
+        }
+      } catch (error) {
+        console.error("Błąd publikacji /losuj:", { channelId: targetChannelId, code: error.code, message: error.message });
+        const reason = error.code === 10003
+          ? `Nie znaleziono kanału publikacji (ID: ${targetChannelId}).`
+          : [50001, 50013].includes(error.code)
+            ? `Bot nie ma dostępu lub uprawnienia do wysyłania wiadomości na kanale (ID: ${targetChannelId}).`
+            : "Nie udało się opublikować wyników na kanale.";
+        await interaction.editReply({
+          content: `⚠️ ${reason} Wynik losowania otrzymasz poniżej prywatnie.`,
+          allowedMentions: { parse: [] }
+        });
+        for (const content of chunks.slice(sentCount)) {
+          await interaction.followUp({ content, ephemeral: true, allowedMentions: { parse: [] } });
+        }
+        return;
       }
-
-      await targetChannel.send({ content: message });
 
       // ✅ Finalna odpowiedź
       await interaction.editReply(

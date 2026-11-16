@@ -1,13 +1,18 @@
 // Wysyla lokalna liste klanu do WordPressa.
-const { SlashCommandBuilder } = require('discord.js');
+const { PermissionFlagsBits, SlashCommandBuilder } = require('discord.js');
 const { syncClanToWP } = require('../klan/wpSync');
 
 module.exports = {
   data: new SlashCommandBuilder()
     .setName('klansyncwp')
-    .setDescription('Synchronizuje listę klanu z WordPressem'),
+    .setDescription('Synchronizuje listę klanu z WordPressem')
+    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
 
   async execute(interaction) {
+    if (!interaction.memberPermissions?.has(PermissionFlagsBits.Administrator)) {
+      return interaction.reply({ content: 'Ta komenda jest dostepna tylko dla administratorow.', ephemeral: true });
+    }
+
     await interaction.deferReply({ ephemeral: true });
 
     try {

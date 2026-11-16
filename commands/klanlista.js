@@ -1,4 +1,4 @@
-// Wyswietla embed z aktualna lokalna lista czlonkow klanu DEVS.
+// Wyświetla aktualną lokalną listę członków klanu Legion.
 const { AttachmentBuilder, SlashCommandBuilder } = require('discord.js');
 const { createClanCard } = require('../klan/clanCard');
 const { createClanEmbed } = require('../klan/clanEmbed');
@@ -6,7 +6,7 @@ const { createClanEmbed } = require('../klan/clanEmbed');
 module.exports = {
   data: new SlashCommandBuilder()
     .setName('klanlista')
-    .setDescription('Wyświetla listę członków klanu DEVS'),
+    .setDescription('Wyświetla listę członków klanu Legion'),
 
   async execute(interaction) {
     await interaction.deferReply();

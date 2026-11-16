@@ -1,123 +1,34 @@
 {
   "settings": {
     "channelId": "1516354590419714108",
-    "minDiscount": 75
+    "minDiscount": 50
   },
-  "seenOffers": {
-    "epic:the-ouroboros-king": {
-      "title": "The Ouroboros King",
-      "source": "Epic Games Store",
-      "discountPercent": 100,
-      "seenAt": "2026-06-16T08:14:11.770Z"
-    },
-    "epic:warhammer-40k-speed-freeks": {
-      "title": "Warhammer 40K Speed Freeks",
-      "source": "Epic Games Store",
-      "discountPercent": 100,
-      "seenAt": "2026-06-16T08:14:11.770Z"
-    },
-    "epic:citizen-sleeper": {
-      "title": "Citizen Sleeper",
-      "source": "Epic Games Store",
-      "discountPercent": 100,
-      "seenAt": "2026-06-19T06:16:13.584Z"
-    },
-    "epic:robobeat": {
-      "title": "ROBOBEAT",
-      "source": "Epic Games Store",
-      "discountPercent": 100,
-      "seenAt": "2026-06-19T06:16:13.584Z"
-    },
-    "epic:rollercoaster-tycoon-3-complete-edition": {
-      "title": "RollerCoaster Tycoon 3 Complete Edition",
-      "source": "Epic Games Store",
-      "discountPercent": 100,
-      "seenAt": "2026-06-26T08:00:19.461Z"
-    },
-    "epic:voidwrought": {
-      "title": "Voidwrought",
-      "source": "Epic Games Store",
-      "discountPercent": 100,
-      "seenAt": "2026-06-26T08:00:19.461Z"
-    },
-    "epic:i-have-no-mouth-and-i-must-scream": {
-      "title": "I Have No Mouth, and I Must Scream",
-      "source": "Epic Games Store",
-      "discountPercent": 100,
-      "seenAt": "2026-07-03T08:00:12.183Z"
-    },
-    "epic:river-city-girls-2": {
-      "title": "River City Girls 2",
-      "source": "Epic Games Store",
-      "discountPercent": 100,
-      "seenAt": "2026-07-03T08:00:12.183Z"
-    },
-    "epic:nova-lands": {
-      "title": "Nova Lands",
-      "source": "Epic Games Store",
-      "discountPercent": 100,
-      "seenAt": "2026-07-10T08:00:19.021Z"
-    },
-    "epic:tattoo-tycoon": {
-      "title": "Tattoo Tycoon",
-      "source": "Epic Games Store",
-      "discountPercent": 100,
-      "seenAt": "2026-07-10T08:00:19.021Z"
-    },
-    "epic:echo-generation-midnight-edition": {
-      "title": "Echo Generation: Midnight Edition",
-      "source": "Epic Games Store",
-      "discountPercent": 100,
-      "seenAt": "2026-07-16T20:48:18.319Z"
-    },
-    "epic:luto": {
-      "title": "Luto",
-      "source": "Epic Games Store",
-      "discountPercent": 100,
-      "seenAt": "2026-07-16T20:48:18.319Z"
-    },
-    "epic:foretales": {
-      "title": "Foretales",
-      "source": "Epic Games Store",
-      "discountPercent": 100,
-      "seenAt": "2026-07-24T08:00:02.291Z"
-    },
-    "epic:otxo": {
-      "title": "OTXO",
-      "source": "Epic Games Store",
-      "discountPercent": 100,
-      "seenAt": "2026-07-30T20:44:32.860Z"
-    },
-    "epic:sol-cesto": {
-      "title": "Sol Cesto",
-      "source": "Epic Games Store",
-      "discountPercent": 100,
-      "seenAt": "2026-07-30T20:44:32.860Z"
-    },
-    "epic:beacon-pines": {
-      "title": "Beacon Pines",
-      "source": "Epic Games Store",
-      "discountPercent": 100,
-      "seenAt": "2026-08-07T08:00:01.532Z"
-    },
-    "epic:we-were-here-together": {
-      "title": "We Were Here Together",
-      "source": "Epic Games Store",
-      "discountPercent": 100,
-      "seenAt": "2026-08-07T08:00:01.532Z"
-    },
-    "epic:caravan-sandwitch": {
-      "title": "Caravan SandWitch",
-      "source": "Epic Games Store",
-      "discountPercent": 100,
-      "seenAt": "2026-08-13T22:43:09.661Z"
-    },
-    "epic:cardpocalypse-standard-edition": {
-      "title": "Cardpocalypse Standard Edition",
-      "source": "Epic Games Store",
-      "discountPercent": 100,
-      "seenAt": "2026-08-21T08:00:04.071Z"
+  "paidFiltersMigrated": true,
+  "paidPosts": {
+    "date": "2026-11-16",
+    "byChannel": {
+      "1516354590419714108": 2
     }
   },
-  "lastCheckedAt": "2026-08-27T07:38:59.882Z"
+  "seenOffers": {
+    "steam:play:949230:1794506400000": {
+      "title": "Cities: Skylines II",
+      "source": "Steam",
+      "discountPercent": null,
+      "seenAt": "2026-11-16T08:08:54.197Z"
+    },
+    "steam:play:2605790:1794506400000": {
+      "title": "Deep Rock Galactic: Rogue Core",
+      "source": "Steam",
+      "discountPercent": null,
+      "seenAt": "2026-11-16T08:08:54.197Z"
+    },
+    "epic:keep:9975548b6d404a94b8a9bdb34cad49e9:1794499200000": {
+      "title": "Knightica",
+      "source": "Epic Games Store",
+      "discountPercent": 100,
+      "seenAt": "2026-11-16T08:08:54.197Z"
+    }
+  },
+  "lastCheckedAt": "2026-11-16T08:08:54.197Z"
 }

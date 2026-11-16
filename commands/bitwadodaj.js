@@ -18,6 +18,7 @@ module.exports = {
 data: new SlashCommandBuilder()
   .setName('bitwadodaj')
   .setDescription('Dodaje wynik Bitwy Klanowej')
+  .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
 
   // 🔹 NAJPIERW WSZYSTKIE WYMAGANE
   .addStringOption(o => o.setName('klan_a').setDescription('Klan A').setRequired(true))
@@ -35,13 +36,11 @@ data: new SlashCommandBuilder()
   .addStringOption(o => o.setName('gra3').setDescription('opcjonalnie')),
 
   async execute(interaction) {
-    await interaction.deferReply({ ephemeral: true });
-
-    // 🔒 Sprawdzenie roli
-    const requiredRole = interaction.guild.roles.cache.find(r => r.name === 'Bitwy Klanowe Support');
-    if (!requiredRole || !interaction.member.roles.cache.has(requiredRole.id)) {
-      return interaction.editReply('❌ Nie masz uprawnień do użycia tej komendy.');
+    if (!interaction.memberPermissions?.has(PermissionFlagsBits.Administrator)) {
+      return interaction.reply({ content: 'Ta komenda jest dostepna tylko dla administratorow.', ephemeral: true });
     }
+
+    await interaction.deferReply({ ephemeral: true });
 
     try {
       const klanA = interaction.options.getString('klan_a').toUpperCase();

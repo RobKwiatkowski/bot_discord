@@ -1,35 +1,11 @@
-// Slash command dla listy klanowiczow i rankingu TOP25 PUBG.
+// Slash command dla rankingu TOP25 PUBG czlonkow zapisanych w listaklanu.json.
 const { AttachmentBuilder, PermissionFlagsBits, SlashCommandBuilder } = require('discord.js');
-const { config } = require('../src/config');
-const { readJson, writeJson } = require('../src/jsonStore');
 const { generateTopka, renderTop25Buffer } = require('../src/features/pubgTop');
 
 module.exports = {
   data: new SlashCommandBuilder()
     .setName('topka')
-    .setDescription('Zarzadzanie topka PUBG klanu')
-    .addSubcommand(sub =>
-      sub
-        .setName('dodaj')
-        .setDescription('Dodaje nick PUBG do listy klanowej topki')
-        .addStringOption(option =>
-          option
-            .setName('nick')
-            .setDescription('Nick PUBG')
-            .setRequired(true)
-        )
-    )
-    .addSubcommand(sub =>
-      sub
-        .setName('usun')
-        .setDescription('Usuwa nick PUBG z listy klanowej topki')
-        .addStringOption(option =>
-          option
-            .setName('nick')
-            .setDescription('Nick PUBG')
-            .setRequired(true)
-        )
-    )
+    .setDescription('Ranking PUBG czlonkow klanu')
     .addSubcommand(sub =>
       sub
         .setName('odswiez')
@@ -44,37 +20,28 @@ module.exports = {
   async execute(interaction) {
     const sub = interaction.options.getSubcommand();
 
-    if (['dodaj', 'usun', 'odswiez'].includes(sub) && !interaction.member.permissions.has(PermissionFlagsBits.ManageMessages)) {
+    if (sub === 'odswiez' && !interaction.member.permissions.has(PermissionFlagsBits.ManageMessages)) {
       await interaction.reply({ content: 'Ta akcja jest tylko dla moderatorow.', ephemeral: true });
-      return;
-    }
-
-    if (sub === 'dodaj') {
-      const nick = interaction.options.getString('nick');
-      const clanList = readJson(config.files.clanList, []);
-      if (clanList.includes(nick)) {
-        await interaction.reply({ content: 'Ten nick juz jest na liscie.', ephemeral: true });
-        return;
-      }
-
-      clanList.push(nick);
-      writeJson(config.files.clanList, clanList);
-      await interaction.reply({ content: `Dodano **${nick}** do listy topki.`, ephemeral: true });
-      return;
-    }
-
-    if (sub === 'usun') {
-      const nick = interaction.options.getString('nick');
-      const clanList = readJson(config.files.clanList, []);
-      writeJson(config.files.clanList, clanList.filter(item => item !== nick));
-      await interaction.reply({ content: `Usunieto **${nick}** z listy topki.`, ephemeral: true });
       return;
     }
 
     if (sub === 'odswiez') {
       await interaction.deferReply({ ephemeral: true });
-      await generateTopka();
-      await interaction.editReply('Topka zostala odswiezona.');
+      const result = await generateTopka({ force: true });
+
+      if (!result.results.length) {
+        const details = result.errors.slice(0, 3).map(item => `${item.nick}: ${item.message}`).join('\n');
+        await interaction.editReply(
+          `Nie udalo sie pobrac danych dla zadnego z ${result.clanMembers} graczy z listy klanu.` +
+          (details ? `\n${details}` : '')
+        );
+        return;
+      }
+
+      const skipped = result.errors.length ? ` Nie pobrano: ${result.errors.length}.` : '';
+      await interaction.editReply(
+        `Topka odswiezona: ${result.results.length}/${result.clanMembers} graczy z listy klanu.${skipped}`
+      );
       return;
     }
 
@@ -82,7 +49,7 @@ module.exports = {
       await interaction.deferReply();
       const buffer = await renderTop25Buffer();
       if (!buffer) {
-        await interaction.editReply('Brak danych w cache. Uzyj `/topka odswiez`.');
+        await interaction.editReply('Brak graczy z ranga Ranked. Uzyj `/topka odswiez`.');
         return;
       }
 

@@ -1,5 +1,7 @@
 // Automatic PUBG chicken dinner announcements for tracked LEGION members.
 const { AttachmentBuilder } = require('discord.js');
+const path = require('node:path');
+const fetchTelemetry = (...args) => import('node-fetch').then(({ default: fetchImpl }) => fetchImpl(...args));
 const { config } = require('../config');
 const { readJson, writeJson } = require('../jsonStore');
 const { getPlayersByNames, pubgRequest } = require('../pubgApi');
@@ -294,7 +296,7 @@ function resolveMatchType(attrs, modeInfo) {
     return 'Ranked';
   }
 
-  if (gameMode.includes('casual') || matchType.includes('casual')) {
+  if (matchType === 'airoyale' || gameMode.includes('casual') || matchType.includes('casual')) {
     return 'Swobodny';
   }
 
@@ -308,6 +310,9 @@ function extractChickenDinner(matchData, matchId, trackedIndexes) {
 
   const included = matchData?.included || [];
   const participants = included.filter(item => item.type === 'participant');
+  const botCount = participants.filter(participant =>
+    String(participant.attributes?.stats?.playerId || '').startsWith('ai.')
+  ).length;
   const rosters = included.filter(item => item.type === 'roster');
   const participantById = new Map(participants.map(participant => [participant.id, participant]));
   const winningRoster = rosters.find(roster => Number(roster.attributes?.stats?.rank) === 1);
@@ -330,6 +335,11 @@ function extractChickenDinner(matchData, matchId, trackedIndexes) {
       kills: Number(stats.kills || 0),
       assists: Number(stats.assists || 0),
       damage: Math.round(Number(stats.damageDealt || 0)),
+      knocks: Number(stats.DBNOs || 0),
+      revives: Number(stats.revives || 0),
+      headshotKills: Number(stats.headshotKills || 0),
+      longestKill: Number(stats.longestKill || 0),
+      timeSurvived: Number(stats.timeSurvived || 0),
       avatarUrl: tracked?.avatarUrl || null,
       displayName: tracked?.displayName || stats.name || 'Unknown',
       clanTag: normalizeClanTag(
@@ -360,6 +370,9 @@ function extractChickenDinner(matchData, matchId, trackedIndexes) {
     endedAt,
     modeInfo,
     matchTypeLabel,
+    botCount,
+    telemetryUrl: included.find(item => item.type === 'asset' &&
+      (matchData.data?.relationships?.assets?.data || []).some(ref => ref.id === item.id))?.attributes?.URL || null,
     winners,
     clanWinners
   };
@@ -414,6 +427,55 @@ async function enrichWinnerClanTags(dinner, requestDelay, maxRequests) {
     },
     requestsUsed
   };
+}
+
+function applyBotKills(dinner, events) {
+  if (!Array.isArray(events) || !events.some(event => event?._T === 'LogMatchEnd')) {
+    throw new Error('Niepelna telemetria meczu');
+  }
+
+  const kills = new Map();
+  const seen = new Set();
+  // Prefer V2 when present so legacy events cannot double-count a kill.
+  const eventType = events.some(event => event?._T === 'LogPlayerKillV2') ? 'LogPlayerKillV2' : 'LogPlayerKill';
+  for (const event of events) {
+    if (event?._T !== eventType) continue;
+    const victim = event.victim;
+    const killer = event.killer;
+    if (!String(victim?.accountId || '').startsWith('ai.') || !killer?.accountId) continue;
+    if (event.isSuicide || killer.accountId === victim.accountId) continue;
+    if (killer.teamId != null && victim.teamId != null && killer.teamId === victim.teamId) continue;
+    const key = JSON.stringify([victim.accountId, event._D, event.attackId]);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    kills.set(killer.accountId, (kills.get(killer.accountId) || 0) + 1);
+  }
+
+  const winners = dinner.winners.map(player => ({
+    ...player,
+    botKills: player.playerId ? Math.min(player.kills, kills.get(player.playerId) || 0) : null
+  }));
+  return { ...dinner, winners, clanWinners: winners.filter(player => player.isClanMember) };
+}
+
+async function enrichWinnerBotKills(dinner) {
+  if (!dinner.telemetryUrl) return dinner;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 20000);
+  try {
+    // Telemetry is public and exempt from the API key limit. Do not send authorization.
+    const response = await fetchTelemetry(dinner.telemetryUrl, {
+      signal: controller.signal,
+      headers: { Accept: 'application/vnd.api+json', 'Accept-Encoding': 'gzip' }
+    });
+    if (!response.ok) throw new Error(`Telemetry HTTP ${response.status}`);
+    return applyBotKills(dinner, await response.json());
+  } catch (error) {
+    console.warn(`[pubgChickenDinners] Brak statystyk zabitych botow dla ${dinner.matchId}: ${error.message}`);
+    return dinner;
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
 function shortenText(ctx, text, maxWidth) {
@@ -473,6 +535,42 @@ function drawBackground(ctx, width, height) {
   ctx.fill();
 }
 
+async function drawMapBackground(ctx, width, height, mapName, loadImageImpl) {
+  // Resolve only known map labels, never an arbitrary path from match data.
+  const label = Object.values(mapLabels).find(name =>
+    name.toLowerCase() === String(mapLabels[mapName] || mapName || '').toLowerCase()
+  );
+  if (!label) {
+    drawBackground(ctx, width, height);
+    return;
+  }
+
+  // PNG companions also work on canvas builds without WebP decoding support.
+  for (const extension of ['png', 'webp', 'jpg', 'jpeg']) {
+    let image;
+    try {
+      image = await loadImageImpl(path.join(__dirname, '../../assets/map_picture', `${label}.${extension}`));
+    } catch {
+      continue;
+    }
+
+    const scale = Math.max(width / image.width, height / image.height);
+    const imageWidth = image.width * scale;
+    const imageHeight = image.height * scale;
+    ctx.drawImage(image, (width - imageWidth) / 2, (height - imageHeight) / 2, imageWidth, imageHeight);
+
+    const shade = ctx.createLinearGradient(0, 0, 0, height);
+    shade.addColorStop(0, 'rgba(9,10,8,0.20)');
+    shade.addColorStop(1, 'rgba(9,10,8,0.38)');
+    ctx.fillStyle = shade;
+    ctx.fillRect(0, 0, width, height);
+    return;
+  }
+
+  // A missing or unreadable asset must not interrupt the announcement.
+  drawBackground(ctx, width, height);
+}
+
 function drawFallbackAvatar(ctx, x, y, size, name) {
   const gradient = ctx.createLinearGradient(x, y, x + size, y + size);
   gradient.addColorStop(0, '#f6b538');
@@ -530,14 +628,19 @@ async function drawAvatar(ctx, loadImageImpl, player, x, y, size) {
   }
 }
 
+function formatSurvivalTime(value) {
+  const seconds = Number.isFinite(Number(value)) ? Math.max(0, Math.floor(Number(value))) : 0;
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+}
+
 async function renderChickenImage(dinner) {
   const { createCanvas, loadImage } = require('canvas');
   const width = DEFAULT_IMAGE_WIDTH;
-  const height = 580;
+  const height = 800;
   const canvas = createCanvas(width, height);
   const ctx = canvas.getContext('2d');
 
-  drawBackground(ctx, width, height);
+  await drawMapBackground(ctx, width, height, dinner.mapName, loadImage);
 
   ctx.fillStyle = 'rgba(9, 10, 8, 0.72)';
   roundRect(ctx, 26, 26, width - 52, height - 52, 16);
@@ -559,35 +662,34 @@ async function renderChickenImage(dinner) {
 
   ctx.fillStyle = '#b8b8b8';
   ctx.font = '16px sans-serif';
-  ctx.fillText(dinner.matchTypeLabel, width - 70, 108);
+  const botLabel = Number.isInteger(dinner.botCount) ? String(dinner.botCount) : 'brak danych';
+  ctx.fillText(`${dinner.matchTypeLabel} | Boty: ${botLabel}`, width - 70, 108);
 
   const players = selectDisplayedWinners(dinner.winners);
   const avatarSize = 58;
-  const startY = 150;
-  const rowHeight = 78;
-  const rowGap = 9;
+  const startY = 140;
+  const rowHeight = 140;
+  const rowGap = 12;
   const rowX = 70;
   const rowWidth = width - 140;
-  const nameX = rowX + 86;
-  const statsStartX = width - 560;
+  const nameX = rowX + 92;
+  const statsStartX = 450;
   const statColumns = [
-    { label: 'Zabojstwa', key: 'kills', x: statsStartX },
-    { label: 'Obrazenia', key: 'damage', x: statsStartX + 185 },
-    { label: 'Asysty', key: 'assists', x: statsStartX + 370 }
+    { label: 'ZABÓJSTWA', key: 'kills' },
+    { label: 'POWALENIA', key: 'knocks' },
+    { label: 'OBRAŻENIA', key: 'damage' },
+    { label: 'ASYSTY', key: 'assists' },
+    { label: 'REANIMACJE', key: 'revives' },
+    { label: 'ZABÓJSTWA W GŁOWĘ', key: 'headshotKills' },
+    { label: 'NAJDALSZE ZABÓJSTWO', key: 'longestKill' },
+    { label: 'CZAS PRZEŻYCIA', key: 'timeSurvived' }
   ];
-
-  ctx.textAlign = 'left';
-  ctx.fillStyle = '#8f8f8f';
-  ctx.font = 'bold 13px sans-serif';
-  for (const column of statColumns) {
-    ctx.fillText(column.label.toUpperCase(), column.x, startY - 12);
-  }
 
   for (let index = 0; index < players.length; index += 1) {
     const player = players[index];
     const rowY = startY + index * (rowHeight + rowGap);
     const avatarX = rowX + 18;
-    const avatarY = rowY + 10;
+    const avatarY = rowY + 40;
 
     ctx.fillStyle = player.isClanMember ? 'rgba(246, 181, 56, 0.13)' : 'rgba(255, 255, 255, 0.055)';
     roundRect(ctx, rowX, rowY, rowWidth, rowHeight, 12);
@@ -611,13 +713,37 @@ async function renderChickenImage(dinner) {
     }
 
     ctx.textAlign = 'left';
-    drawTaggedPlayerName(ctx, player, nameX, rowY + 47, 350);
+    ctx.textBaseline = 'alphabetic';
+    drawTaggedPlayerName(ctx, player, nameX, rowY + 78, 265);
 
     ctx.fillStyle = '#ffffff';
     ctx.font = 'bold 24px sans-serif';
     ctx.textBaseline = 'middle';
-    for (const column of statColumns) {
-      ctx.fillText(String(player[column.key] ?? 0), column.x, rowY + rowHeight / 2 + 3);
+    for (const [columnIndex, column] of statColumns.entries()) {
+      ctx.save();
+      const columnX = statsStartX + (columnIndex % 4) * 175;
+      const labelY = rowY + (columnIndex < 4 ? 26 : 90);
+      ctx.textBaseline = 'alphabetic';
+      ctx.fillStyle = '#b0b0aa';
+      ctx.font = 'bold 11px sans-serif';
+      ctx.fillText(column.label, columnX, labelY);
+      const rawValue = player[column.key] ?? 0;
+      const value = column.key === 'timeSurvived' ? formatSurvivalTime(rawValue)
+        : column.key === 'longestKill' ? `${Math.round(Number(rawValue) || 0)} m` : String(rawValue);
+      const baseline = labelY + 29;
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 23px sans-serif';
+      ctx.fillText(value, columnX, baseline);
+      if (column.key === 'kills' && Number.isInteger(player.botKills)) {
+        const numberWidth = ctx.measureText(value).width;
+        const count = player.botKills;
+        const suffix = count === 1 ? 'bot' : count % 10 >= 2 && count % 10 <= 4 &&
+          !(count % 100 >= 12 && count % 100 <= 14) ? 'boty' : 'botów';
+        ctx.font = '16px sans-serif';
+        ctx.fillStyle = '#c5c5c5';
+        ctx.fillText(`(${count} ${suffix})`, columnX + numberWidth + 9, baseline);
+      }
+      ctx.restore();
     }
     ctx.textBaseline = 'alphabetic';
   }
@@ -625,7 +751,7 @@ async function renderChickenImage(dinner) {
   ctx.textAlign = 'center';
   ctx.fillStyle = '#8d8d8d';
   ctx.font = '14px sans-serif';
-  ctx.fillText('Sentinel PUBG Monitor', width / 2, height - 52);
+  ctx.fillText('Sentinel PUBG Monitor', width / 2, height - 30);
 
   return canvas.toBuffer('image/png');
 }
@@ -667,6 +793,7 @@ async function resolveChickenChannels(client) {
 }
 
 async function sendChickenDinner(channels, dinner) {
+  dinner = await enrichWinnerBotKills(dinner);
   const fileName = `legion-chicken-${dinner.matchId.replace(/[^a-zA-Z0-9_-]/g, '')}.png`;
   const imageBuffer = await renderChickenImage(dinner);
   let sent = false;
@@ -800,7 +927,8 @@ async function checkChickenDinners(client) {
       }
 
       const dinner = extractChickenDinner(matchData, matchId, trackedIndexes);
-      if (dinner) {
+      // Casual wins are marked as seen below, without enrichment or announcements.
+      if (dinner && dinner.matchTypeLabel !== 'Swobodny') {
         try {
           const clanTagBudget = Math.max(0, maxRequests - requestsUsedTotal);
           const enriched = await enrichWinnerClanTags(dinner, requestDelay, clanTagBudget);

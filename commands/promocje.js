@@ -9,7 +9,7 @@ const {
 module.exports = {
   data: new SlashCommandBuilder()
     .setName('promocje')
-    .setDescription('Powiadomienia o darmowych i mocno przecenionych grach')
+    .setDescription('Powiadomienia o rozdaniach gier, darmowych weekendach i przecenach')
     .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
     .addSubcommand(sub =>
       sub
@@ -41,7 +41,7 @@ module.exports = {
             .setName('limit')
             .setDescription('Maksymalna liczba embedow na jedno sprawdzenie')
             .setMinValue(1)
-            .setMaxValue(25)
+            .setMaxValue(6)
             .setRequired(false)
         )
         .addBooleanOption(option =>
@@ -110,7 +110,8 @@ module.exports = {
           `kanal: ${settings.channelId ? `<#${settings.channelId}>` : 'brak'}`,
           `min. przecena: ${settings.minDiscount}%`,
           `max cena CheapShark: ${settings.maxPrice} USD`,
-          `limit: ${settings.maxPostsPerRun}`,
+          `limit na sprawdzenie: ${settings.maxPostsPerRun}`,
+          `limit płatnych ofert: ${settings.maxPaidPostsPerDay} dziennie na kanał`,
           `wlaczone: ${settings.enabled ? 'tak' : 'nie'}`
         ].join('\n')
       );
@@ -153,8 +154,10 @@ module.exports = {
           `wlaczone: ${status.settings.enabled ? 'tak' : 'nie'}`,
           `kanal: ${status.settings.channelId ? `<#${status.settings.channelId}>` : 'brak'}`,
           `min. przecena: ${status.settings.minDiscount}%`,
+          `min. oceny Steam: ${status.settings.minSteamRating}% pozytywnych, ${status.settings.minSteamReviews} recenzji`,
           `max cena CheapShark: ${status.settings.maxPrice} USD`,
-          `limit: ${status.settings.maxPostsPerRun}`,
+          `limit na sprawdzenie: ${status.settings.maxPostsPerRun}`,
+          `limit płatnych ofert: ${status.settings.maxPaidPostsPerDay} dziennie na kanał`,
           `harmonogram: ${status.settings.cron} (${status.settings.timezone})`,
           `zapamietane gry: ${status.seenCount}`,
           `ostatnie sprawdzenie: ${status.lastCheckedAt || 'brak'}`
