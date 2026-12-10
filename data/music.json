@@ -1,14 +1,15 @@
 {
   "settings": {
     "voiceChannelId": "1518990906122833930",
-    "textChannelId": "1518990906122833930",
+    "textChannelId": "1506328360585003188",
     "maxQueueSize": 10,
-    "searchLimit": 10
+    "searchLimit": 10,
+    "voiceMode": "member"
   },
   "panels": {
     "1506270819620491344": {
-      "channelId": "1518990906122833930",
-      "messageId": "1519613127480840263"
+      "channelId": "1506328360585003188",
+      "messageId": "1573338193254940826"
     }
   }
 }

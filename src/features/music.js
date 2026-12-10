@@ -17,7 +17,6 @@ const {
   createAudioPlayer,
   createAudioResource,
   entersState,
-  getVoiceConnection,
   joinVoiceChannel
 } = require('@discordjs/voice');
 const { constants: ytdlpConstants } = require('youtube-dl-exec');
@@ -48,8 +47,12 @@ const YTDLP_HEADERS = [
 const YTDLP_AUDIO_FORMAT = 'bestaudio[ext=webm][acodec=opus]/bestaudio/best';
 const VOICE_READY_TIMEOUT_MS = 20 * 1000;
 const VOICE_CONNECT_ATTEMPTS = 2;
+const PLAYBACK_VOLUME = 0.1;
+const EMPTY_CHANNEL_DELAY_MS = 10_000;
+const SEARCH_RESULT_LIFETIME_MS = 15 * 60 * 1000;
 
 const guildPlayers = new Map();
+const searchMenus = new Map();
 
 function clampNumber(value, min, max, fallback) {
   const parsed = Number(value);
@@ -82,7 +85,9 @@ function writeState(state) {
 function getSettings(state = readState()) {
   return {
     textChannelId: state.settings.textChannelId || config.music.textChannelId,
-    voiceChannelId: state.settings.voiceChannelId || config.music.voiceChannelId,
+    voiceChannelId: state.settings.voiceMode === 'fixed'
+      ? state.settings.voiceChannelId || config.music.voiceChannelId
+      : null,
     maxQueueSize: clampNumber(
       state.settings.maxQueueSize,
       1,
@@ -297,7 +302,8 @@ async function searchYouTube(query, limit = getSettings().searchLimit) {
 
   return entries
     .map(entry => normalizeYtDlpEntry(entry, null))
-    .filter(Boolean);
+    .filter(Boolean)
+    .slice(0, limit);
 }
 
 async function searchOneTrack(query, requestedBy, source = 'search') {
@@ -325,32 +331,32 @@ function spotifyTrackToQuery(item) {
   return query || null;
 }
 
-async function resolveSpotifyTracks(input, requestedBy, remainingSlots) {
-  if (/\/track\//i.test(input) || /^spotify:track:/i.test(input)) {
-    const preview = await spotify.getPreview(input, {
-      headers: { 'user-agent': 'googlebot' }
-    });
-    const query = spotifyTrackToQuery(preview);
-    if (!query) throw new Error('Nie udalo sie odczytac metadanych Spotify.');
-    return [await searchOneTrack(query, requestedBy, 'spotify')];
-  }
+function isSpotifyTrack(input) {
+  return isSpotifyUrl(input) && (/\/track\//i.test(input) || /^spotify:track:/i.test(input));
+}
 
+async function getSpotifyQuery(input) {
+  const preview = await spotify.getPreview(input, {
+    headers: { 'user-agent': 'googlebot' }
+  });
+  const query = spotifyTrackToQuery(preview);
+  if (!query) throw new Error('Nie udało się odczytać metadanych Spotify.');
+  return query;
+}
+
+async function resolveSpotifyTracks(input, requestedBy, remainingSlots) {
   const tracks = await spotify.getTracks(input, {
     headers: { 'user-agent': 'googlebot' }
   });
   const limit = Math.min(remainingSlots, SPOTIFY_TRACK_LIMIT);
-  const queries = (Array.isArray(tracks) ? tracks : [])
+  const items = Array.isArray(tracks) ? tracks : [];
+  const queries = items
     .map(spotifyTrackToQuery)
     .filter(Boolean)
     .slice(0, limit);
 
   if (queries.length === 0) {
-    const preview = await spotify.getPreview(input, {
-      headers: { 'user-agent': 'googlebot' }
-    });
-    const query = spotifyTrackToQuery(preview);
-    if (!query) throw new Error('Nie udalo sie odczytac metadanych Spotify.');
-    queries.push(query);
+    queries.push(await getSpotifyQuery(input));
   }
 
   const resolved = [];
@@ -366,7 +372,7 @@ async function resolveSpotifyTracks(input, requestedBy, remainingSlots) {
     throw new Error('Nie udalo sie dopasowac utworow Spotify do YouTube.');
   }
 
-  return resolved;
+  return { tracks: resolved, skipped: Math.max(items.length, queries.length) - resolved.length };
 }
 
 async function resolveYouTubePlaylist(input, requestedBy, remainingSlots) {
@@ -377,35 +383,31 @@ async function resolveYouTubePlaylist(input, requestedBy, remainingSlots) {
   const list = Array.isArray(playlist.entries) ? playlist.entries : [];
 
   const tracks = list
-    .slice(0, remainingSlots)
     .map(entry => normalizeYtDlpEntry(entry, requestedBy, 'youtube_playlist'))
-    .filter(Boolean);
+    .filter(Boolean)
+    .slice(0, remainingSlots);
 
   if (tracks.length === 0) {
     throw new Error('Playlista YouTube nie zawiera odczytywalnych filmow.');
   }
 
-  return tracks;
+  return { tracks, skipped: list.length - tracks.length };
 }
 
 async function resolveInputToTracks(input, requestedBy, remainingSlots) {
-  const trimmed = String(input || '').trim();
-  if (!trimmed) throw new Error('Podaj link albo nazwe utworu.');
-  if (remainingSlots <= 0) throw new Error('Kolejka jest pelna.');
-
-  if (isSpotifyUrl(trimmed)) {
-    return resolveSpotifyTracks(trimmed, requestedBy, remainingSlots);
+  if (isSpotifyUrl(input)) {
+    return resolveSpotifyTracks(input, requestedBy, remainingSlots);
   }
 
-  if (isYouTubePlaylistUrl(trimmed)) {
-    return resolveYouTubePlaylist(trimmed, requestedBy, remainingSlots);
+  if (isYouTubePlaylistUrl(input)) {
+    return resolveYouTubePlaylist(input, requestedBy, remainingSlots);
   }
 
-  if (isUrl(trimmed)) {
-    return [await buildTrackFromMediaUrl(trimmed, requestedBy)];
+  if (isUrl(input)) {
+    return { tracks: [await buildTrackFromMediaUrl(input, requestedBy)] };
   }
 
-  return [await searchOneTrack(trimmed, requestedBy)];
+  return { tracks: [await searchOneTrack(input, requestedBy)] };
 }
 
 function getStatusLabel(status) {
@@ -432,31 +434,30 @@ class GuildMusicPlayer {
     this.currentProcess = null;
     this.connection = null;
     this.voiceChannelId = null;
-    this.textChannelId = null;
+    this.connecting = null;
+    this.connectController = null;
     this.idleTimer = null;
+    this.emptyChannelTimer = null;
+    this.panelUpdate = Promise.resolve();
     this.player = createAudioPlayer({
       behaviors: {
-        noSubscriber: NoSubscriberBehavior.Play
+        noSubscriber: NoSubscriberBehavior.Pause
       }
     });
 
     this.player.on(AudioPlayerStatus.Idle, () => {
       if (this.current) {
         this.current = null;
-        this.playNext().catch(error => {
-          console.error('[music] Blad przy kolejnym utworze:', error);
-          this.scheduleIdleDisconnect();
-        });
+        this.playNext();
       }
     });
 
     this.player.on('error', error => {
       console.error('[music] Blad odtwarzacza:', error.message);
-      this.current = null;
-      this.playNext().catch(nextError => {
-        console.error('[music] Blad po awarii odtwarzacza:', nextError);
-        this.scheduleIdleDisconnect();
-      });
+    });
+
+    this.player.on(AudioPlayerStatus.Playing, () => {
+      void updatePanel(this.client, this.guildId);
     });
   }
 
@@ -470,6 +471,10 @@ class GuildMusicPlayer {
 
   get isPaused() {
     return this.player.state.status === AudioPlayerStatus.Paused;
+  }
+
+  get remainingSlots() {
+    return Math.max(0, this.settings.maxQueueSize - this.queue.length - Number(Boolean(this.current)));
   }
 
   clearIdleTimer() {
@@ -496,18 +501,11 @@ class GuildMusicPlayer {
   }
 
   destroyVoiceConnection() {
-    const existing = getVoiceConnection(this.guildId);
-
-    for (const connection of [this.connection, existing]) {
-      if (!connection || connection.state.status === VoiceConnectionStatus.Destroyed) continue;
-      try {
-        connection.destroy();
-      } catch {
-        // The connection can be destroyed by Discord voice while we are reconnecting.
-      }
-    }
-
+    const connection = this.connection;
     this.connection = null;
+    if (connection && connection.state.status !== VoiceConnectionStatus.Destroyed) {
+      connection.destroy();
+    }
   }
 
   createVoiceConnection(voiceChannel) {
@@ -537,34 +535,41 @@ class GuildMusicPlayer {
     }
 
     connection.on(VoiceConnectionStatus.Disconnected, async () => {
+      if (this.connecting) return;
+
       try {
-        await Promise.race([
-          entersState(connection, VoiceConnectionStatus.Signalling, 5000),
-          entersState(connection, VoiceConnectionStatus.Connecting, 5000)
-        ]);
+        await entersState(connection, VoiceConnectionStatus.Ready, VOICE_READY_TIMEOUT_MS);
       } catch {
-        if (this.connection === connection) {
-          this.destroyVoiceConnection();
+        if (this.connection === connection && !this.connecting) {
+          this.destroy();
         }
       }
     });
 
     this.connection = connection;
-    this.voiceChannelId = voiceChannel.id;
-    this.connection.subscribe(this.player);
+    connection.subscribe(this.player);
+    return connection;
   }
 
-  async connect(voiceChannel) {
-    this.clearIdleTimer();
+  assertChannelAvailable(channelId) {
+    if (this.voiceChannelId && this.voiceChannelId !== channelId &&
+        (this.current || this.queue.length > 0 || this.connecting)) {
+      throw new Error(`Muzyka jest już w użyciu na kanale <#${this.voiceChannelId}>.`);
+    }
+  }
 
+  async connectWithRetry(voiceChannel, signal) {
     for (let attempt = 1; attempt <= VOICE_CONNECT_ATTEMPTS; attempt++) {
-      this.destroyVoiceConnection();
-      this.createVoiceConnection(voiceChannel);
+      signal.throwIfAborted();
 
       try {
-        await entersState(this.connection, VoiceConnectionStatus.Ready, VOICE_READY_TIMEOUT_MS);
-        return;
+        const connection = this.connection || this.createVoiceConnection(voiceChannel);
+        const timeout = AbortSignal.timeout(VOICE_READY_TIMEOUT_MS);
+        await entersState(connection, VoiceConnectionStatus.Ready, AbortSignal.any([signal, timeout]));
+        signal.throwIfAborted();
+        return connection;
       } catch (error) {
+        signal.throwIfAborted();
         const status = this.connection?.state?.status || 'unknown';
         console.warn(
           `[music] Voice Ready timeout attempt=${attempt}/${VOICE_CONNECT_ATTEMPTS} ` +
@@ -575,65 +580,110 @@ class GuildMusicPlayer {
     }
 
     throw new Error(
-      'Bot wszedl na kanal, ale Discord Voice nie zestawil audio. ' +
-      'Sprawdz uprawnienia Connect/Speak dla bota oraz czy serwer/Docker ma wyjscie UDP do Discord Voice.'
+      'Bot nie uzyskał połączenia głosowego. Sprawdź uprawnienia Połącz/Mów i dostęp do Discord Voice.'
     );
   }
 
-  async enqueue(tracks, voiceChannel, textChannel) {
-    this.textChannelId = textChannel?.id || this.textChannelId;
-    await this.connect(voiceChannel);
+  async connect(voiceChannel) {
+    this.assertChannelAvailable(voiceChannel.id);
+    if (this.voiceChannelId && this.voiceChannelId !== voiceChannel.id) this.destroy();
+    if (this.connecting) return this.connecting;
+    if (this.connection?.state.status === VoiceConnectionStatus.Ready) return this.connection;
 
-    this.queue.push(...tracks);
-    if (!this.current && this.player.state.status === AudioPlayerStatus.Idle) {
-      await this.playNext();
-    } else {
-      await updatePanel(this.client, this.guildId);
-    }
+    this.clearIdleTimer();
+    this.voiceChannelId = voiceChannel.id;
+    const controller = new AbortController();
+    this.connectController = controller;
+    this.connecting = this.connectWithRetry(voiceChannel, controller.signal).catch(error => {
+      if (controller.signal.aborted) throw new Error('Sesja muzyki została zakończona.');
+      this.destroy();
+      throw error;
+    }).finally(() => {
+      if (this.connectController === controller) {
+        this.connecting = null;
+        this.connectController = null;
+      }
+    });
+    this.watchVoiceChannel(voiceChannel);
+    return this.connecting;
   }
 
-  async playNext() {
+  async enqueue(tracks, interaction, requestedChannelId) {
+    assertTextChannelAllowed(interaction);
+    const voiceChannel = getTargetVoiceChannel(interaction);
+    if (voiceChannel.id !== requestedChannelId) {
+      throw new Error('Kanał głosowy zmienił się podczas wyszukiwania. Ponów próbę.');
+    }
+    if (!this.remainingSlots) throw new Error('Kolejka jest pełna.');
+    const connection = await this.connect(voiceChannel);
+    if (connection !== this.connection || this.voiceChannelId !== voiceChannel.id) {
+      throw new Error('Sesja muzyki zmieniła kanał lub została zakończona.');
+    }
+
+    // A search or connection attempt can finish after the user moves or the queue fills.
+    if (!this.current && this.queue.length === 0) this.scheduleIdleDisconnect();
+    assertTextChannelAllowed(interaction);
+    if (getTargetVoiceChannel(interaction).id !== voiceChannel.id) {
+      throw new Error('Kanał głosowy zmienił się podczas łączenia. Ponów próbę.');
+    }
+    const addedTracks = tracks.slice(0, this.remainingSlots);
+    if (!addedTracks.length) throw new Error('Kolejka jest pełna.');
+
     this.clearIdleTimer();
-    const nextTrack = this.queue.shift();
+    this.queue.push(...addedTracks);
+    if (!this.current && this.player.state.status === AudioPlayerStatus.Idle) this.playNext();
+    else void updatePanel(this.client, this.guildId);
+    return addedTracks;
+  }
 
-    if (!nextTrack) {
-      this.current = null;
-      await updatePanel(this.client, this.guildId);
-      this.scheduleIdleDisconnect();
-      return;
+  playNext() {
+    this.clearIdleTimer();
+    this.killCurrentProcess();
+
+    while (this.queue.length > 0) {
+      const nextTrack = this.queue.shift();
+      this.current = nextTrack;
+      try {
+        this.startTrack(nextTrack);
+        void updatePanel(this.client, this.guildId);
+        return;
+      } catch (error) {
+        console.error(`[music] Nie udalo sie odtworzyc "${nextTrack.title}":`, error.message);
+        this.killCurrentProcess();
+      }
     }
 
-    this.current = nextTrack;
+    this.current = null;
+    this.scheduleIdleDisconnect();
+    void updatePanel(this.client, this.guildId);
+  }
 
-    try {
-      this.killCurrentProcess();
-      const subprocess = spawnYtDlpAudio(nextTrack.url);
+  startTrack(track) {
+    const subprocess = spawnYtDlpAudio(track.url);
+    this.currentProcess = subprocess;
 
-      this.currentProcess = subprocess;
+    const fail = message => {
+      if (this.currentProcess !== subprocess) return;
+      console.warn(`[music] ${message}`);
+      this.player.stop(true);
+    };
 
-      subprocess.on('error', error => {
-        if (this.currentProcess === subprocess) {
-          console.warn(`[music] Nie udalo sie uruchomic yt-dlp: ${error.message}`);
-        }
-      });
+    subprocess.on('error', error => fail(`Nie udalo sie uruchomic yt-dlp: ${error.message}`));
+    subprocess.on('close', code => {
+      if (code !== 0) fail(`yt-dlp zakonczyl sie kodem ${code}.`);
+    });
+    subprocess.stderr?.on('data', chunk => {
+      const message = String(chunk).trim();
+      if (message) console.warn(`[music] yt-dlp: ${message}`);
+    });
 
-      subprocess.stderr?.on('data', chunk => {
-        const message = String(chunk).trim();
-        if (message) console.warn(`[music] yt-dlp: ${message}`);
-      });
-
-      const resource = createAudioResource(subprocess.stdout, {
-        inputType: StreamType.Arbitrary,
-        metadata: nextTrack
-      });
-
-      this.player.play(resource);
-      await updatePanel(this.client, this.guildId);
-    } catch (error) {
-      console.error(`[music] Nie udalo sie odtworzyc "${nextTrack.title}":`, error.message);
-      this.current = null;
-      await this.playNext();
-    }
+    const resource = createAudioResource(subprocess.stdout, {
+      inputType: StreamType.Arbitrary,
+      inlineVolume: true,
+      metadata: track
+    });
+    resource.volume.setVolume(PLAYBACK_VOLUME);
+    this.player.play(resource);
   }
 
   pause() {
@@ -645,13 +695,16 @@ class GuildMusicPlayer {
   }
 
   skip() {
-    if (!this.current && this.queue.length === 0) return false;
+    if (!this.current) return false;
     this.killCurrentProcess();
-    this.player.stop(true);
-    return true;
+    return this.player.stop(true);
   }
 
   stop() {
+    if (this.connecting) {
+      this.destroy();
+      return;
+    }
     this.queue = [];
     this.current = null;
     this.killCurrentProcess();
@@ -661,11 +714,38 @@ class GuildMusicPlayer {
 
   destroy() {
     this.clearIdleTimer();
+    this.clearEmptyChannelTimer();
+    this.connectController?.abort();
+    this.connectController = null;
+    this.connecting = null;
     this.killCurrentProcess();
     this.queue = [];
     this.current = null;
-    this.destroyVoiceConnection();
     this.voiceChannelId = null;
+    this.player.stop(true);
+    this.destroyVoiceConnection();
+    void updatePanel(this.client, this.guildId);
+  }
+
+  clearEmptyChannelTimer() {
+    clearTimeout(this.emptyChannelTimer);
+    this.emptyChannelTimer = null;
+  }
+
+  watchVoiceChannel(channel) {
+    if (channel?.id !== this.voiceChannelId) return;
+    if (channel.members.some(member => !member.user.bot)) {
+      this.clearEmptyChannelTimer();
+    } else if (!this.emptyChannelTimer) {
+      this.emptyChannelTimer = setTimeout(() => {
+        this.emptyChannelTimer = null;
+        const currentChannel = channel.guild.channels.cache.get(channel.id);
+        if (this.voiceChannelId === channel.id && !currentChannel?.members.some(member => !member.user.bot)) {
+          this.destroy();
+        }
+      }, EMPTY_CHANNEL_DELAY_MS);
+      this.emptyChannelTimer.unref();
+    }
   }
 
   scheduleIdleDisconnect(force = false) {
@@ -673,11 +753,12 @@ class GuildMusicPlayer {
     const delay = force ? 1000 : this.settings.idleDisconnectMs;
 
     this.idleTimer = setTimeout(() => {
+      this.idleTimer = null;
       if (!this.current && this.queue.length === 0) {
         this.destroy();
-        updatePanel(this.client, this.guildId).catch(() => {});
       }
     }, delay);
+    this.idleTimer.unref();
   }
 }
 
@@ -696,54 +777,108 @@ function assertGuildInteraction(interaction) {
 
 function assertTextChannelAllowed(interaction) {
   const settings = getSettings();
-  if (settings.textChannelId && interaction.channelId !== settings.textChannelId) {
-    throw new Error(`Muzyke obslugujemy na kanale <#${settings.textChannelId}>.`);
+  const memberVoiceChannelId = interaction.member?.voice?.channel?.id;
+  if (settings.textChannelId && interaction.channelId !== settings.textChannelId &&
+      interaction.channelId !== memberVoiceChannelId) {
+    throw new Error(`Użyj czatu swojego kanału głosowego albo kanału <#${settings.textChannelId}>.`);
   }
 }
 
-async function getTargetVoiceChannel(interaction) {
-  assertGuildInteraction(interaction);
-  const settings = getSettings();
-  const memberVoiceChannel = interaction.member?.voice?.channel || null;
-  const targetVoiceChannel = settings.voiceChannelId
-    ? await interaction.guild.channels.fetch(settings.voiceChannelId).catch(() => null)
-    : memberVoiceChannel;
-
-  if (!targetVoiceChannel) {
-    throw new Error(settings.voiceChannelId
-      ? `Nie moge znalezc kanalu glosowego <#${settings.voiceChannelId}>.`
-      : 'Wejdz najpierw na kanal glosowy.');
-  }
-
-  if (settings.voiceChannelId && memberVoiceChannel?.id !== settings.voiceChannelId) {
-    throw new Error(`Wejdz na kanal glosowy <#${settings.voiceChannelId}>, aby sterowac muzyka.`);
-  }
-
-  if (targetVoiceChannel.joinable === false || targetVoiceChannel.speakable === false) {
-    throw new Error('Bot nie ma uprawnien do wejscia albo mowienia na tym kanale.');
-  }
-
-  return targetVoiceChannel;
+function isRankedVoiceChannel(channel) {
+  return /(?:^|[^\p{L}\p{N}])(?:ranked|rywalizacja)(?=$|[^\p{L}\p{N}])/iu.test(channel?.name || '');
 }
 
-async function addInputFromInteraction(interaction, input) {
+function assertMusicVoiceAllowed(channel) {
+  if (isRankedVoiceChannel(channel)) throw new Error('Muzyka jest wyłączona na kanałach Ranked.');
+}
+
+function getTargetVoiceChannel(interaction) {
   assertGuildInteraction(interaction);
-  assertTextChannelAllowed(interaction);
+  const voiceChannel = interaction.member?.voice?.channel;
+  assertMusicVoiceAllowed(voiceChannel);
+
+  const fixedChannelId = getSettings().voiceChannelId;
+  if (fixedChannelId && voiceChannel?.id !== fixedChannelId) {
+    throw new Error(`Wejdź na kanał głosowy <#${fixedChannelId}>, aby dodać muzykę.`);
+  }
+  if (!voiceChannel) throw new Error('Wejdź najpierw na kanał głosowy.');
 
   const player = getGuildPlayer(interaction.client, interaction.guildId);
-  const settings = getSettings();
-  const remainingSlots = settings.maxQueueSize - player.queue.length - (player.current ? 1 : 0);
-  const tracks = await resolveInputToTracks(input, interaction.user, remainingSlots);
-  const voiceChannel = await getTargetVoiceChannel(interaction);
+  const alreadyConnected = player.voiceChannelId === voiceChannel.id && player.connection;
+  if ((!alreadyConnected && voiceChannel.joinable === false) || voiceChannel.speakable === false) {
+    throw new Error('Bot nie może wejść na ten kanał lub nie ma uprawnienia Mów.');
+  }
 
-  await player.enqueue(tracks, voiceChannel, interaction.channel);
+  return voiceChannel;
+}
 
-  return {
-    added: tracks.length,
-    firstTrack: tracks[0],
-    queueLength: player.queue.length,
-    spotifyNotice: isSpotifyUrl(input)
-  };
+async function controlPlayback(interaction, action) {
+  assertGuildInteraction(interaction);
+  assertTextChannelAllowed(interaction);
+  const player = getGuildPlayer(interaction.client, interaction.guildId);
+  if (!player.voiceChannelId) throw new Error('Bot nie ma aktywnej sesji muzyki.');
+  if (interaction.member?.voice?.channel?.id !== player.voiceChannelId) {
+    throw new Error(`Dołącz do bota na <#${player.voiceChannelId}>, aby sterować muzyką.`);
+  }
+  assertMusicVoiceAllowed(interaction.member.voice.channel);
+
+  let reply;
+  switch (action) {
+    case 'pauza':
+      reply = player.pause() ? 'Pauza.' : 'Nie ma odtwarzanego utworu do wstrzymania.';
+      break;
+    case 'wznow':
+      reply = player.resume() ? 'Gram dalej.' : 'Nie ma wstrzymanego utworu.';
+      break;
+    case 'next':
+      reply = player.skip() ? 'Pomijam utwór.' : 'Nie ma utworu do pominięcia.';
+      break;
+    case 'stop':
+      player.stop();
+      reply = 'Zatrzymano muzykę i wyczyszczono kolejkę.';
+      break;
+    case 'leave':
+      player.destroy();
+      reply = 'Rozłączono z kanałem głosowym.';
+      break;
+  }
+
+  void updatePanel(interaction.client, interaction.guildId);
+  await interaction.editReply(reply);
+}
+
+async function addTracksAndReply(interaction, tracks, requestedChannelId, { skipped = 0, menuId } = {}) {
+  const player = getGuildPlayer(interaction.client, interaction.guildId);
+  const added = await player.enqueue(tracks, interaction, requestedChannelId);
+  if (menuId) searchMenus.delete(menuId);
+  const omitted = skipped + tracks.length - added.length;
+  const lines = [`Dodano: **${clipText(added[0].title, 120)}**`];
+  if (added.length > 1 || omitted) lines.push(`Dodane utwory: ${added.length}. Pominięte: ${omitted}.`);
+  if (added[0].source === 'spotify') lines.push('Odtwarzane z YouTube · link ze Spotify.');
+  await interaction.editReply({ content: lines.join('\n'), allowedMentions: { parse: [] } });
+}
+
+async function addInputFromInteraction(interaction, input, { choose = false } = {}) {
+  assertGuildInteraction(interaction);
+  assertTextChannelAllowed(interaction);
+  const query = String(input || '').trim();
+  if (!query) throw new Error('Podaj link albo nazwę utworu.');
+
+  const voiceChannel = getTargetVoiceChannel(interaction);
+  const player = getGuildPlayer(interaction.client, interaction.guildId);
+  player.assertChannelAvailable(voiceChannel.id);
+  const remainingSlots = player.remainingSlots;
+  if (!remainingSlots) throw new Error('Kolejka jest pełna.');
+
+  const spotifyTrack = isSpotifyTrack(query);
+  if (spotifyTrack || (choose && !isUrl(query) && !isSpotifyUrl(query))) {
+    const searchQuery = spotifyTrack ? await getSpotifyQuery(query) : query;
+    await showSearchResults(interaction, searchQuery, voiceChannel.id, spotifyTrack);
+    return;
+  }
+
+  const { tracks, skipped } = await resolveInputToTracks(query, interaction.user, remainingSlots);
+  await addTracksAndReply(interaction, tracks, voiceChannel.id, { skipped });
 }
 
 function buildQueueEmbed(player) {
@@ -813,7 +948,9 @@ function buildPanelEmbed(player) {
       }
     )
     .setFooter({
-      text: 'Spotify jest obslugiwane jako wyszukiwanie po metadanych; audio gra z publicznych zrodel.'
+      text: current?.source === 'spotify'
+        ? 'Odtwarzane z YouTube · link ze Spotify'
+        : 'Muzyka jest dostępna poza kanałami Ranked.'
     })
     .setTimestamp();
 
@@ -873,22 +1010,24 @@ function buildControlRows(player) {
   return [firstRow, secondRow];
 }
 
-async function updatePanel(client, guildId) {
-  const panelRef = getPanelRef(guildId);
-  if (!panelRef) return null;
-
-  const channel = await client.channels.fetch(panelRef.channelId).catch(() => null);
-  if (!channel?.isTextBased()) return null;
-
-  const message = await channel.messages.fetch(panelRef.messageId).catch(() => null);
-  if (!message) return null;
-
+function updatePanel(client, guildId) {
   const player = getGuildPlayer(client, guildId);
-  await message.edit({
-    embeds: [buildPanelEmbed(player)],
-    components: buildControlRows(player)
+  player.panelUpdate = player.panelUpdate.then(async () => {
+    const panelRef = getPanelRef(guildId);
+    if (!panelRef) return;
+
+    const channel = await client.channels.fetch(panelRef.channelId);
+    if (!channel?.isTextBased()) return;
+
+    const message = await channel.messages.fetch(panelRef.messageId);
+    await message.edit({
+      embeds: [buildPanelEmbed(player)],
+      components: buildControlRows(player)
+    });
+  }).catch(error => {
+    console.warn(`[music] Nie udało się odświeżyć panelu guild=${guildId}: ${error.message}`);
   });
-  return message;
+  return player.panelUpdate;
 }
 
 async function publishPanel(interaction, targetChannel = interaction.channel) {
@@ -908,34 +1047,54 @@ async function publishPanel(interaction, targetChannel = interaction.channel) {
   return message;
 }
 
-async function showSearchResults(interaction, query) {
-  assertGuildInteraction(interaction);
-  assertTextChannelAllowed(interaction);
-
+async function showSearchResults(interaction, query, voiceChannelId, fromSpotify) {
   const settings = getSettings();
   const results = await searchYouTube(query, settings.searchLimit);
   if (results.length === 0) {
-    await interaction.editReply('Nie znalazlem zadnych wynikow.');
+    await interaction.editReply('Nie znaleziono wyników na YouTube.');
     return;
   }
 
+  const menuId = `${SEARCH_SELECT_PREFIX}${interaction.id}`;
   const menu = new StringSelectMenuBuilder()
-    .setCustomId(`${SEARCH_SELECT_PREFIX}${interaction.user.id}`)
-    .setPlaceholder('Wybierz utwor do kolejki')
+    .setCustomId(menuId)
+    .setPlaceholder('Wybierz utwór do kolejki')
     .addOptions(results.map((track, index) => ({
       label: clipText(`${index + 1}. ${track.title}`, 100),
-      description: clipText(`${track.channelName || 'YouTube'} | ${track.durationText || 'brak czasu'}`, 100),
-      value: `${index}|${track.url}`
+      description: clipText(`${track.channelName || 'YouTube'} · ${track.durationText || 'brak czasu'}`, 100),
+      value: String(index)
     })));
 
-  await interaction.editReply({
-    content: `Wyniki dla: **${clipText(query, 120)}**`,
-    components: [new ActionRowBuilder().addComponents(menu)]
+  searchMenus.set(menuId, {
+    userId: interaction.user.id,
+    guildId: interaction.guildId,
+    voiceChannelId,
+    tracks: results.map(track => ({
+      ...track,
+      source: fromSpotify ? 'spotify' : track.source,
+      requestedBy: interaction.user.id,
+      requestedByTag: interaction.user.tag || interaction.user.username,
+      originalQuery: query
+    })),
+    pending: false
   });
+  setTimeout(() => searchMenus.delete(menuId), SEARCH_RESULT_LIFETIME_MS).unref();
+
+  try {
+    await interaction.editReply({
+      content: `${fromSpotify ? 'Dopasowania na YouTube dla utworu ze Spotify' : 'Wyniki z YouTube'}: **${clipText(query, 120)}**`,
+      components: [new ActionRowBuilder().addComponents(menu)],
+      allowedMentions: { parse: [] }
+    });
+  } catch (error) {
+    searchMenus.delete(menuId);
+    throw error;
+  }
 }
 
 async function showQueue(interaction) {
   assertGuildInteraction(interaction);
+  assertTextChannelAllowed(interaction);
   const player = getGuildPlayer(interaction.client, interaction.guildId);
   await interaction.editReply({ embeds: [buildQueueEmbed(player)] });
 }
@@ -958,64 +1117,36 @@ function buildSearchModal() {
 async function handleButton(interaction) {
   if (!Object.values(BUTTONS).includes(interaction.customId)) return false;
 
-  assertGuildInteraction(interaction);
-  const player = getGuildPlayer(interaction.client, interaction.guildId);
-
-  if (interaction.customId === BUTTONS.search) {
-    await interaction.showModal(buildSearchModal());
-    return true;
-  }
-
-  await interaction.deferReply({ flags: EPHEMERAL_FLAGS });
-
   try {
-    assertTextChannelAllowed(interaction);
-
-    if (interaction.customId === BUTTONS.pause) {
-      player.pause();
-      await updatePanel(interaction.client, interaction.guildId);
-      await interaction.editReply('Pauza.');
+    if (interaction.customId === BUTTONS.search) {
+      assertTextChannelAllowed(interaction);
+      getTargetVoiceChannel(interaction);
+      await interaction.showModal(buildSearchModal());
       return true;
     }
 
-    if (interaction.customId === BUTTONS.resume) {
-      player.resume();
-      await updatePanel(interaction.client, interaction.guildId);
-      await interaction.editReply('Gram dalej.');
-      return true;
-    }
-
-    if (interaction.customId === BUTTONS.next) {
-      player.skip();
-      await interaction.editReply('Pomijam utwor.');
-      return true;
-    }
-
-    if (interaction.customId === BUTTONS.stop) {
-      player.stop();
-      await updatePanel(interaction.client, interaction.guildId);
-      await interaction.editReply('Zatrzymano i wyczyszczono kolejke.');
-      return true;
-    }
-
+    await interaction.deferReply({ flags: EPHEMERAL_FLAGS });
     if (interaction.customId === BUTTONS.queue) {
-      await interaction.editReply({ embeds: [buildQueueEmbed(player)] });
-      return true;
-    }
-
-    if (interaction.customId === BUTTONS.leave) {
-      player.destroy();
-      await updatePanel(interaction.client, interaction.guildId);
-      await interaction.editReply('Rozlaczono z kanalem glosowym.');
-      return true;
+      await showQueue(interaction);
+    } else {
+      const actions = {
+        [BUTTONS.pause]: 'pauza',
+        [BUTTONS.resume]: 'wznow',
+        [BUTTONS.next]: 'next',
+        [BUTTONS.stop]: 'stop',
+        [BUTTONS.leave]: 'leave'
+      };
+      await controlPlayback(interaction, actions[interaction.customId]);
     }
   } catch (error) {
     console.error('[music] Blad przycisku:', error);
-    await interaction.editReply(error.message || 'Nie udalo sie wykonac akcji.');
-    return true;
+    if (interaction.deferred || interaction.replied) {
+      await interaction.editReply(error.message);
+    } else {
+      await interaction.reply({ content: error.message, flags: EPHEMERAL_FLAGS });
+    }
   }
-
-  return false;
+  return true;
 }
 
 async function handleModal(interaction) {
@@ -1024,7 +1155,7 @@ async function handleModal(interaction) {
   await interaction.deferReply({ flags: EPHEMERAL_FLAGS });
   try {
     const query = interaction.fields.getTextInputValue(SEARCH_INPUT_ID);
-    await showSearchResults(interaction, query);
+    await addInputFromInteraction(interaction, query, { choose: true });
   } catch (error) {
     console.error('[music] Blad modala wyszukiwania:', error);
     await interaction.editReply(error.message || 'Nie udalo sie wyszukac utworu.');
@@ -1037,18 +1168,20 @@ async function handleSelect(interaction) {
 
   await interaction.deferReply({ flags: EPHEMERAL_FLAGS });
   try {
-    const allowedUserId = interaction.customId.slice(SEARCH_SELECT_PREFIX.length);
-    if (allowedUserId && allowedUserId !== interaction.user.id) {
-      await interaction.editReply('To menu wyszukiwania nalezy do innego uzytkownika.');
-      return true;
+    const menu = searchMenus.get(interaction.customId);
+    if (!menu || menu.guildId !== interaction.guildId || menu.userId !== interaction.user.id) {
+      throw new Error('To menu wygasło. Wyszukaj utwór ponownie.');
     }
+    const track = menu.tracks[interaction.values[0]];
+    if (!track?.url) throw new Error('Wybierz utwór z listy wyników.');
+    if (menu.pending) throw new Error('Trwa dodawanie utworu z tego menu.');
 
-    const selectedUrl = String(interaction.values[0] || '').replace(/^\d+\|/, '');
-    const result = await addInputFromInteraction(interaction, selectedUrl);
-    await updatePanel(interaction.client, interaction.guildId);
-    await interaction.editReply(
-      `Dodano do kolejki: **${clipText(result.firstTrack.title, 120)}**.`
-    );
+    menu.pending = true;
+    try {
+      await addTracksAndReply(interaction, [track], menu.voiceChannelId, { menuId: interaction.customId });
+    } finally {
+      menu.pending = false;
+    }
   } catch (error) {
     console.error('[music] Blad wyboru wyniku:', error);
     await interaction.editReply(error.message || 'Nie udalo sie dodac utworu.');
@@ -1057,6 +1190,43 @@ async function handleSelect(interaction) {
 }
 
 function setupMusic(client) {
+  client.once('clientReady', () => {
+    for (const guildId of client.guilds.cache.keys()) {
+      void updatePanel(client, guildId);
+    }
+  });
+
+  client.on('voiceStateUpdate', (oldState, newState) => {
+    if (oldState.channelId === newState.channelId) return;
+    const player = guildPlayers.get(newState.guild.id);
+    if (!player?.voiceChannelId) return;
+
+    if (newState.id === client.user?.id) {
+      if (isRankedVoiceChannel(newState.channel) ||
+          (!newState.channelId && oldState.channelId === player.voiceChannelId && !player.connecting)) {
+        player.destroy();
+        return;
+      }
+      if (newState.channelId && oldState.channelId === player.voiceChannelId) {
+        if (player.connecting || (player.settings.voiceChannelId && player.settings.voiceChannelId !== newState.channelId)) {
+          player.destroy();
+          return;
+        }
+        player.clearEmptyChannelTimer();
+        player.voiceChannelId = newState.channelId;
+        void updatePanel(client, player.guildId);
+      }
+    }
+
+    const channel = newState.channelId === player.voiceChannelId ? newState.channel : oldState.channel;
+    player.watchVoiceChannel(channel);
+  });
+
+  client.on('channelUpdate', (_previous, channel) => {
+    const player = guildPlayers.get(channel.guild?.id);
+    if (player?.voiceChannelId === channel.id && isRankedVoiceChannel(channel)) player.destroy();
+  });
+
   client.on('interactionCreate', async interaction => {
     try {
       if (interaction.isButton()) {
@@ -1083,8 +1253,9 @@ function setupMusic(client) {
 module.exports = {
   setupMusic,
   addInputFromInteraction,
+  assertMusicVoiceAllowed,
+  controlPlayback,
   publishPanel,
-  showSearchResults,
   showQueue,
   updateMusicSettings,
   getSettings,

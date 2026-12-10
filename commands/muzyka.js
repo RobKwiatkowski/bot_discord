@@ -5,12 +5,12 @@ const {
 } = require('discord.js');
 const {
   addInputFromInteraction,
-  clipText,
+  assertMusicVoiceAllowed,
+  controlPlayback,
   getGuildPlayer,
   getSettings,
   publishPanel,
   showQueue,
-  showSearchResults,
   updateMusicSettings,
   updatePanel
 } = require('../src/features/music');
@@ -21,16 +21,10 @@ function canManageMusic(interaction) {
   return interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild);
 }
 
-function assertAllowedMusicChannel(interaction) {
-  const settings = getSettings();
-  if (settings.textChannelId && interaction.channelId !== settings.textChannelId) {
-    throw new Error(`Muzyke obslugujemy na kanale <#${settings.textChannelId}>.`);
-  }
-}
-
 function formatSettings(settings) {
   return [
-    `kanal panelu: ${settings.textChannelId ? `<#${settings.textChannelId}>` : 'nie ustawiono'}`,
+    `kanał wspólnego panelu: ${settings.textChannelId ? `<#${settings.textChannelId}>` : 'nie ustawiono'}`,
+    'komendy muzyki działają również w czacie Twojego kanału głosowego',
     `kanal glosowy: ${settings.voiceChannelId ? `<#${settings.voiceChannelId}>` : 'wedlug uzytkownika'}`,
     `maks. kolejka: ${settings.maxQueueSize}`,
     `wyniki wyszukiwania: ${settings.searchLimit}`,
@@ -45,7 +39,7 @@ module.exports = {
     .addSubcommand(sub =>
       sub
         .setName('graj')
-        .setDescription('Dodaje utwor, link YouTube/Spotify albo playliste do kolejki')
+        .setDescription('Dodaje utwór, playlistę lub pokazuje dopasowania dla linku Spotify')
         .addStringOption(option =>
           option
             .setName('utwor')
@@ -56,23 +50,23 @@ module.exports = {
     .addSubcommand(sub =>
       sub
         .setName('szukaj')
-        .setDescription('Pokazuje wyniki wyszukiwania do wyboru')
+        .setDescription('Wyszukuje utwór do wyboru lub obsługuje podany link')
         .addStringOption(option =>
           option
             .setName('utwor')
-            .setDescription('Nazwa utworu')
+            .setDescription('Nazwa utworu, link YouTube albo link Spotify')
             .setRequired(true)
         )
     )
     .addSubcommand(sub =>
       sub
         .setName('panel')
-        .setDescription('Publikuje panel sterowania muzyka')
+        .setDescription('Publikuje panel muzyki, domyślnie w czacie Twojego kanału głosowego')
         .addChannelOption(option =>
           option
             .setName('kanal')
-            .setDescription('Kanal tekstowy na panel')
-            .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)
+            .setDescription('Kanał na panel, również czat kanału głosowego')
+            .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement, ChannelType.GuildVoice)
             .setRequired(false)
         )
     )
@@ -110,6 +104,15 @@ module.exports = {
       sub
         .setName('ustaw')
         .setDescription('Ustawia kanal glosowy, kanal panelu i limity')
+        .addStringOption(option =>
+          option
+            .setName('tryb_glosowy')
+            .setDescription('Wybierz głosowy użytkownika lub jeden stały kanał')
+            .addChoices(
+              { name: 'Kanał użytkownika', value: 'member' },
+              { name: 'Stały kanał', value: 'fixed' }
+            )
+        )
         .addChannelOption(option =>
           option
             .setName('kanal_glosowy')
@@ -120,8 +123,8 @@ module.exports = {
         .addChannelOption(option =>
           option
             .setName('kanal_panelu')
-            .setDescription('Kanal tekstowy do panelu i komend muzyki')
-            .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)
+            .setDescription('Kanał wspólnego panelu (komendy działają też w czacie własnego głosowego)')
+            .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement, ChannelType.GuildVoice)
             .setRequired(false)
         )
         .addIntegerOption(option =>
@@ -148,23 +151,9 @@ module.exports = {
     try {
       const sub = interaction.options.getSubcommand();
 
-      if (sub === 'graj') {
+      if (sub === 'graj' || sub === 'szukaj') {
         const input = interaction.options.getString('utwor');
-        const result = await addInputFromInteraction(interaction, input);
-        const lines = [
-          `Dodano: **${clipText(result.firstTrack.title, 120)}**`,
-          result.added > 1 ? `Liczba dodanych utworow: ${result.added}` : null,
-          result.spotifyNotice
-            ? 'Spotify zostalo dopasowane po tytule i artyscie; audio gra z publicznego wyniku.'
-            : null
-        ].filter(Boolean);
-        await interaction.editReply(lines.join('\n'));
-        return;
-      }
-
-      if (sub === 'szukaj') {
-        const query = interaction.options.getString('utwor');
-        await showSearchResults(interaction, query);
+        await addInputFromInteraction(interaction, input, { choose: sub === 'szukaj' });
         return;
       }
 
@@ -174,57 +163,32 @@ module.exports = {
           return;
         }
 
-        const channel = interaction.options.getChannel('kanal') || interaction.channel;
+        const channel = interaction.options.getChannel('kanal') ||
+          interaction.member?.voice?.channel || interaction.channel;
+        assertMusicVoiceAllowed(channel);
         const message = await publishPanel(interaction, channel);
         await interaction.editReply(`Panel muzyki opublikowany: ${message.url}`);
         return;
       }
 
       if (sub === 'kolejka') {
-        assertAllowedMusicChannel(interaction);
         await showQueue(interaction);
         return;
       }
 
-      const player = getGuildPlayer(interaction.client, interaction.guildId);
-
-      if (sub === 'pauza') {
-        assertAllowedMusicChannel(interaction);
-        player.pause();
-        await updatePanel(interaction.client, interaction.guildId);
-        await interaction.editReply('Pauza.');
-        return;
-      }
-
-      if (sub === 'wznow') {
-        assertAllowedMusicChannel(interaction);
-        player.resume();
-        await updatePanel(interaction.client, interaction.guildId);
-        await interaction.editReply('Gram dalej.');
-        return;
-      }
-
-      if (sub === 'next') {
-        assertAllowedMusicChannel(interaction);
-        player.skip();
-        await interaction.editReply('Pomijam utwor.');
-        return;
-      }
-
-      if (sub === 'stop') {
-        assertAllowedMusicChannel(interaction);
-        player.stop();
-        await updatePanel(interaction.client, interaction.guildId);
-        await interaction.editReply('Zatrzymano i wyczyszczono kolejke.');
+      if (['pauza', 'wznow', 'next', 'stop'].includes(sub)) {
+        await controlPlayback(interaction, sub);
         return;
       }
 
       if (sub === 'status') {
         const settings = getSettings();
+        const player = getGuildPlayer(interaction.client, interaction.guildId);
         const current = player.current
           ? `teraz gra: ${player.current.title}`
           : 'teraz gra: nic';
-        await interaction.editReply(`${current}\n${formatSettings(settings)}`);
+        const activeChannel = player.voiceChannelId ? `\nAktywna sesja: <#${player.voiceChannelId}>` : '';
+        await interaction.editReply(`${current}${activeChannel}\n${formatSettings(settings)}`);
         return;
       }
 
@@ -234,13 +198,25 @@ module.exports = {
           return;
         }
 
+        const voiceMode = interaction.options.getString('tryb_glosowy');
         const voiceChannel = interaction.options.getChannel('kanal_glosowy');
         const textChannel = interaction.options.getChannel('kanal_panelu');
         const maxQueueSize = interaction.options.getInteger('maks_kolejka');
         const searchLimit = interaction.options.getInteger('wyniki');
 
         const updates = {};
-        if (voiceChannel) updates.voiceChannelId = voiceChannel.id;
+        if (voiceMode === 'member' && voiceChannel) {
+          throw new Error('Wybierz tryb kanału użytkownika albo podaj stały kanał.');
+        }
+        if (voiceMode === 'fixed' && !voiceChannel && !getSettings().voiceChannelId) {
+          throw new Error('Podaj kanał głosowy dla trybu stałego.');
+        }
+        if (voiceChannel) {
+          assertMusicVoiceAllowed(voiceChannel);
+          updates.voiceChannelId = voiceChannel.id;
+          updates.voiceMode = 'fixed';
+        }
+        if (voiceMode) updates.voiceMode = voiceMode;
         if (textChannel) updates.textChannelId = textChannel.id;
         if (maxQueueSize !== null) updates.maxQueueSize = maxQueueSize;
         if (searchLimit !== null) updates.searchLimit = searchLimit;
@@ -251,7 +227,7 @@ module.exports = {
         }
 
         const settings = updateMusicSettings(updates);
-        await updatePanel(interaction.client, interaction.guildId);
+        void updatePanel(interaction.client, interaction.guildId);
         await interaction.editReply(`Zapisano ustawienia muzyki:\n${formatSettings(settings)}`);
       }
     } catch (error) {

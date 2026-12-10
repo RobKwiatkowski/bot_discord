@@ -1,10 +1,19 @@
 const { EmbedBuilder } = require('discord.js');
+const { createHash } = require('node:crypto');
+const { setTimeout: delay } = require('node:timers/promises');
 const puppeteer = require('puppeteer');
 const { config } = require('../config');
 const { saveTipToWordpress } = require('../tipplyWordpress');
 
 const NAVIGATION_ATTEMPTS = 2;
 const NAVIGATION_TIMEOUT_MS = 60 * 1000;
+const INITIAL_RETRY_MS = 15 * 1000;
+const MAX_RETRY_MS = 5 * 60 * 1000;
+const STREAM_IDLE_MS = 2 * 60 * 1000;
+
+function safeError(error) {
+  return String(error?.message ?? error).replace(/(?:https?|wss?):\/\/\S+/gi, '[adres]');
+}
 
 function extractBalancedJson(text, openingIndex) {
   const opening = text[openingIndex];
@@ -80,18 +89,28 @@ function parseTipplyPayload(payload) {
   }
 }
 
+function parseTipplyEvent(eventName, data) {
+  if (eventName !== 'alert') return null;
+  try {
+    const tip = JSON.parse(data);
+    if (!tip || typeof tip !== 'object' || Array.isArray(tip)) return null;
+    return tip.alert && typeof tip.alert === 'object' ? tip.alert : tip;
+  } catch {
+    return null;
+  }
+}
+
+function tipId(tip) {
+  const id = tip.id || tip.paymentId || tip.payment_id || tip.transactionId;
+  return typeof id === 'string' || typeof id === 'number' ? String(id) : '';
+}
+
 function textOrFallback(value, fallback, maxLength) {
   const text = String(value ?? '').trim() || fallback;
   return text.slice(0, maxLength);
 }
 
-async function publishTip(client, tip) {
-  const amountInCents = Number(tip.amount);
-  if (!Number.isFinite(amountInCents)) {
-    console.warn('[tipply] Pomijam zdarzenie bez poprawnej kwoty.');
-    return;
-  }
-
+async function publishTip(client, tip, id, amountInCents) {
   const amountValue = amountInCents / 100;
   const amount = amountValue.toLocaleString('pl-PL', {
     minimumFractionDigits: 2,
@@ -123,8 +142,13 @@ async function publishTip(client, tip) {
     })
     .setTimestamp();
 
-  await channel.send({ embeds: [embed] });
-  console.log(`[tipply] Opublikowano wpłatę ${amount} PLN od ${nickname}.`);
+  const options = { embeds: [embed], allowedMentions: { parse: [] } };
+  if (id) {
+    options.nonce = 'tip:' + createHash('sha256').update(id).digest('hex').slice(0, 21);
+    options.enforceNonce = true;
+  }
+  await channel.send(options);
+  console.log('[tipply] Opublikowano wpłatę.');
 
   if (!config.wordpress.tipEndpoint) return;
 
@@ -133,21 +157,22 @@ async function publishTip(client, tip) {
       nickname,
       amount: amountValue,
       message: tip.message || '',
-      externalId: tip.id || tip.paymentId || tip.payment_id || tip.transactionId || '',
+      externalId: id,
       donatedAt: tip.createdAt || tip.created_at || tip.date || ''
     });
   } catch (error) {
-    console.warn(`[tipply] Nie udalo sie zapisac wplaty w WordPress: ${error.message}`);
+    console.warn(`[tipply] Nie udało się zapisać wpłaty w WordPress: ${safeError(error)}`);
   }
 }
 
 async function openWidget(page) {
   for (let attempt = 1; attempt <= NAVIGATION_ATTEMPTS; attempt += 1) {
     try {
-      await page.goto(config.tipply.widgetUrl, {
+      const response = await page.goto(config.tipply.widgetUrl, {
         waitUntil: 'domcontentloaded',
         timeout: NAVIGATION_TIMEOUT_MS
       });
+      if (!response?.ok()) throw new Error(`Widget Tipply zwrócił HTTP ${response?.status() ?? 'bez odpowiedzi'}.`);
       console.log('[tipply] Widget zaladowany.');
       return;
     } catch (error) {
@@ -157,15 +182,15 @@ async function openWidget(page) {
   }
 }
 
-async function startTipplyListener(client) {
+async function startTipplyListener(receiveTip) {
   const launchOptions = {
     headless: true,
+    pipe: true,
     args: [
       '--no-sandbox',
       '--disable-setuid-sandbox',
       '--disable-dev-shm-usage',
-      '--disable-gpu',
-      '--no-zygote'
+      '--disable-gpu'
     ],
     timeout: NAVIGATION_TIMEOUT_MS
   };
@@ -175,30 +200,83 @@ async function startTipplyListener(client) {
   }
 
   const browser = await puppeteer.launch(launchOptions);
-  browser.on('disconnected', () => {
-    console.warn('[tipply] Przegladarka zostala rozlaczona. Zrestartuj bota, aby wznowic nasluch.');
-  });
-
+  let watchdog;
   try {
     const page = await browser.newPage();
-    await openWidget(page);
-
-    const cdp = await page.createCDPSession();
-    await cdp.send('Network.enable');
-    cdp.on('Network.webSocketFrameReceived', ({ response }) => {
-      const tip = parseTipplyPayload(response.payloadData);
-      if (!tip) return;
-
-      publishTip(client, tip).catch(error => {
-        console.error('[tipply] Blad obslugi wplaty:', error);
-      });
+    let lastActivity = Date.now();
+    const disconnected = new Promise((resolve) => {
+      browser.once('disconnected', () => resolve('Przeglądarka została rozłączona.'));
+      page.once('close', () => resolve('Strona widżetu została zamknięta.'));
+      page.once('error', () => resolve('Strona widżetu przestała działać.'));
+      watchdog = setInterval(() => {
+        if (Date.now() - lastActivity >= STREAM_IDLE_MS) resolve('Strumień Tipply przestał odpowiadać.');
+      }, 15000);
+      watchdog.unref();
     });
 
+    const cdp = await page.createCDPSession();
+    const streams = new Set();
+    cdp.on('Network.responseReceived', ({ type, requestId, response }) => {
+      if (type !== 'EventSource' || response.status !== 200 || !response.url.startsWith('https://events.tipply.pl/')) return;
+      streams.add(requestId);
+      lastActivity = Date.now();
+      console.log('[tipply] Połączono ze strumieniem SSE.');
+    });
+    const closeStream = ({ requestId }) => streams.delete(requestId);
+    cdp.on('Network.loadingFinished', closeStream);
+    cdp.on('Network.loadingFailed', closeStream);
+    cdp.on('Network.eventSourceMessageReceived', ({ requestId, eventName, data }) => {
+      if (!streams.has(requestId)) return;
+      lastActivity = Date.now();
+      receiveTip(parseTipplyEvent(eventName, data));
+    });
+    cdp.on('Network.webSocketFrameReceived', ({ response }) => {
+      lastActivity = Date.now();
+      receiveTip(parseTipplyPayload(response.payloadData));
+    });
+    await cdp.send('Network.enable');
+
+    await openWidget(page);
     console.log('[tipply] Listener uruchomiony.');
-    return browser;
-  } catch (error) {
+    return await disconnected;
+  } finally {
+    clearInterval(watchdog);
     await browser.close().catch(() => {});
-    throw error;
+  }
+}
+
+async function keepTipplyListenerRunning(client) {
+  const pending = new Set();
+  const sent = new Set();
+  function receiveTip(tip) {
+    if (!tip) return;
+    const amount = Number(tip.amount);
+    if (!Number.isSafeInteger(amount) || amount <= 0) return;
+    const id = tipId(tip);
+    if (id && (pending.has(id) || sent.has(id))) return;
+    if (id) pending.add(id);
+    publishTip(client, tip, id, amount).then(() => {
+      if (!id) return;
+      sent.add(id);
+      if (sent.size > 2000) sent.delete(sent.values().next().value);
+    }).catch(error => {
+      console.error('[tipply] Błąd obsługi wpłaty:', safeError(error));
+    }).finally(() => pending.delete(id));
+  }
+
+  let retryMs = INITIAL_RETRY_MS;
+  for (;;) {
+    const started = Date.now();
+    try {
+      console.warn('[tipply]', await startTipplyListener(receiveTip));
+    } catch (error) {
+      console.error('[tipply] Błąd nasłuchu:', safeError(error));
+    }
+
+    if (Date.now() - started >= MAX_RETRY_MS) retryMs = INITIAL_RETRY_MS;
+    console.warn(`[tipply] Ponowię nasłuch za ${retryMs / 1000} s.`);
+    await delay(retryMs, undefined, { ref: false });
+    retryMs = Math.min(retryMs * 2, MAX_RETRY_MS);
   }
 }
 
@@ -214,13 +292,14 @@ function setupTipply(client) {
   }
 
   client.once('clientReady', () => {
-    startTipplyListener(client).catch(error => {
-      console.error('[tipply] Nie udalo sie uruchomic listenera:', error);
+    keepTipplyListenerRunning(client).catch(error => {
+      console.error('[tipply] Przerwano nadzorowanie nasłuchu:', safeError(error));
     });
   });
 }
 
 module.exports = {
   setupTipply,
-  parseTipplyPayload
+  parseTipplyPayload,
+  parseTipplyEvent
 };

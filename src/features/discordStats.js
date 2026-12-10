@@ -1189,11 +1189,12 @@ function bestHourSummary(hourlyMessages, hourlyVoice) {
   return best;
 }
 
-function activeVoiceList(data, nowMs = Date.now()) {
+function activeVoiceList(data, guilds, nowMs = Date.now()) {
   return Object.values(data.activeVoiceSessions || {})
     .filter(session => !isIgnoredUserId(session.userId) && !isIgnoredChannelId(session.channelId))
     .map(session => {
       const startedMs = Date.parse(session.startedAt);
+      const channel = guilds.get(session.guildId)?.channels?.cache.get(session.channelId);
       return {
         user_id: session.userId,
         username: session.username,
@@ -1201,6 +1202,7 @@ function activeVoiceList(data, nowMs = Date.now()) {
         avatar_url: session.avatarUrl,
         channel_id: session.channelId,
         channel_name: session.channelName,
+        category_name: shouldIgnoreChannel(channel) ? '' : channel.parent?.name || '',
         started_at: session.startedAt,
         duration_seconds: Number.isFinite(startedMs) ? Math.max(0, Math.round((nowMs - startedMs) / 1000)) : 0
       };
@@ -1577,7 +1579,7 @@ async function buildWordpressPayload(client) {
     }
   }
 
-  const activeVoice = activeVoiceList(loadStatsData(), nowMs);
+  const activeVoice = activeVoiceList(loadStatsData(), client.guilds.cache, nowMs);
   if (guild) {
     for (const item of activeVoice) {
       applyGuildNicknamesToItem(guild, item);

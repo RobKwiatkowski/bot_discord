@@ -53,7 +53,10 @@ function setupStandardVoiceRooms(client) {
     const leftChannel = oldState.channel;
 
     if (
+      member &&
+      !member.user.bot &&
       joinedChannel &&
+      joinedChannel.id !== leftChannel?.id &&
       joinedChannel.id !== config.voice.technicalChannelId &&
       !isOtherGameTrigger(joinedChannel) &&
       config.voice.creatorNames.includes(joinedChannel.name)

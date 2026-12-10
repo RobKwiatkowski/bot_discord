@@ -24,6 +24,8 @@ const { setupTipply } = require('./tipply');
 const { setupGameDeals } = require('./gameDeals');
 const { setupMusic } = require('./music');
 const { setupDiscordStats } = require('./discordStats');
+const { setupArcRaiders } = require('./arcRaiders');
+const { setupFs25Applications } = require('./fs25Applications');
 const { setupPersistentRoles } = require('./persistentRoles');
 const { config } = require('../config');
 
@@ -48,7 +50,9 @@ const features = [
   setupTipply,
   setupGameDeals,
   setupMusic,
-  setupDiscordStats
+  setupDiscordStats,
+  setupArcRaiders,
+  setupFs25Applications
 ];
 
 const guildMembersFeatures = [

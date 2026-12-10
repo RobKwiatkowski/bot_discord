@@ -8,6 +8,7 @@ const { getPlayerByName } = require('../src/pubgApi');
 const { ensureRole, fetchPubgRank } = require('../src/features/pubgRanks');
 const { rankImageFileName } = require('../src/pubgRankUtils');
 
+const pubgChannelId = '1507645702854152342';
 const rankRoles = ['BRONZE', 'SILVER', 'GOLD', 'PLATINUM', 'DIAMOND', 'MASTER', 'CRYSTAL', 'SURVIVOR'];
 const rankColors = {
   BRONZE: 0xcd7f32,
@@ -107,6 +108,14 @@ module.exports = {
     ),
 
   async execute(interaction) {
+    if (interaction.channelId !== pubgChannelId) {
+      await interaction.reply({
+        content: `Tej komendy możesz użyć tylko na kanale <#${pubgChannelId}>.`,
+        ephemeral: true
+      });
+      return;
+    }
+
     const sub = interaction.options.getSubcommand();
 
     if (sub === 'powiaz') {

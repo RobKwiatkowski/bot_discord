@@ -27,28 +27,43 @@ function getRankedPlayers(statsCache) {
     .sort((left, right) => right.RP - left.RP);
 }
 
-async function publishTop25Snapshot({ statsCache, seasonId, clanMembers, updatedAt, errors, refreshed }) {
-  if (!clanMembers || (errors.length && !refreshed)) return;
+async function publishTop25Snapshot({ statsCache, seasonId, clanMembers, errors }) {
+  if (!clanMembers) {
+    console.warn('[pubgTop] Pomijam synchronizację WordPressa: lista klanu jest pusta.');
+    return;
+  }
 
   const currentEntries = Object.fromEntries(
     Object.entries(statsCache).filter(([, entry]) => entry?.data?.seasonId === seasonId)
   );
-  // Preserve the last complete snapshot when the new season is only partly fetched.
-  if (Object.keys(currentEntries).length !== clanMembers) return;
+  const entries = Object.values(currentEntries);
+  if (!entries.length) {
+    console.warn('[pubgTop] Pomijam synchronizację WordPressa: brak danych bieżącego sezonu.');
+    return;
+  }
 
   try {
     const players = getRankedPlayers(currentEntries).slice(0, 25).map(player => {
       const [tierFromLabel, divisionFromLabel] = String(player.tier || '').trim().split(/\s+/, 2);
       const tier = normalizeRankName(player.rankTier || tierFromLabel);
       const hasDivision = tier !== 'Master' && tier !== 'Survivor';
-      const division = hasDivision ? DIVISIONS.indexOf(normalizeSubTier(player.rankSubTier || divisionFromLabel)) : 0;
+      const subTier = normalizeSubTier(player.rankSubTier || divisionFromLabel);
+      const division = hasDivision ? (/^[1-5]$/.test(subTier) ? Number(subTier) : DIVISIONS.indexOf(subTier)) : 0;
       const rp = Math.round(Number(player.RP));
       if (!RANK_ROLES.includes(tier) || (hasDivision && division < 1) || !Number.isSafeInteger(rp) || rp < 0) {
         throw new Error('Nieprawidłowe dane rankingowe');
       }
       return { name: player.nick, tier, division, rp };
     });
-    if (errors.length && !players.length) return;
+    if (errors.length && !players.length) {
+      console.warn('[pubgTop] Pomijam pusty ranking WordPressa: odświeżenie PUBG zakończyło się błędami.');
+      return;
+    }
+    // The date comes from fetched data, including when retrying a cached snapshot.
+    const updatedAt = Math.max(...entries.map(entry => Number(entry.timestamp) || 0));
+    if (!Number.isFinite(updatedAt) || updatedAt <= 0) {
+      throw new Error('Brak daty aktualizacji rankingu');
+    }
 
     const response = await fetch(WORDPRESS_TOP25_URL, {
       method: 'POST',
@@ -58,9 +73,13 @@ async function publishTop25Snapshot({ statsCache, seasonId, clanMembers, updated
       signal: AbortSignal.timeout(5000)
     });
     await response.body?.cancel();
-    if (!response.ok) console.warn(`[pubgTop] WordPress odrzucił TOP 25 (HTTP ${response.status}).`);
-  } catch {
-    console.warn('[pubgTop] Nie udało się zsynchronizować TOP 25 z WordPressem.');
+    if (!response.ok) {
+      console.warn(`[pubgTop] WordPress odrzucił TOP 25 (HTTP ${response.status}).`);
+      return;
+    }
+    console.log(`[pubgTop] Zapisano TOP 25 w WordPressie: ${players.length} pozycji, dane ${entries.length}/${clanMembers} graczy.`);
+  } catch (error) {
+    console.warn(`[pubgTop] Nie udało się zsynchronizować TOP 25 z WordPressem (${error.name}).`);
   }
 }
 
@@ -355,9 +374,7 @@ async function generateTopka({ force = false } = {}) {
     statsCache,
     seasonId,
     clanMembers: clanPlayers.length,
-    updatedAt: now,
-    errors,
-    refreshed: refreshedPlayers.length
+    errors
   });
   return { results, errors, clanMembers: clanPlayers.length };
 }
